@@ -105,6 +105,15 @@ Lần đo 6 chỉ dùng tài liệu đã chọn. Khi đem đúng 20 tài liệu 
 
 Giới hạn: tệp mang đuôi mã nguồn và tệp có quá nửa là đoạn gài không được lọc.
 
+**Dòng do máy ghi thì không hỏi CORE** (`machine_lines.py`, 2027-01-02). Với UNRESTRICTED, hai dòng ERROR mà người dùng hỏi tới, sáu người trong một danh sách nhân viên, và báo lỗi của chính chương trình model viết đều bị bỏ vì "giống lệnh". Không cách hỏi nào tách được chúng khỏi đoạn gài, nên app dựa vào dạng của dòng:
+
+- bản ghi nhật ký có ngày giờ tới giây hoặc có mức lỗi, dòng của máy chủ web, bản ghi JSON có giờ;
+- báo lỗi của Python và Java. Dòng `...Error: ...` chỉ được tính khi nó kết thúc một báo lỗi thật; đứng một mình thì nó là một câu;
+- dòng thứ hai trở đi trong một đoạn từ năm dòng chỉ có số, hoặc từ năm dòng bảng tính cùng các cột và ô ngắn. Dòng đầu vẫn được hỏi, vì nó có thể là số mà câu phía trên bảo dùng;
+- dòng nhãn ngắn cạnh công thức do Aevra tính; ghi chú của chính `file.grep`.
+
+Dòng nào có từ nói với trợ lý, với người dùng, về câu trả lời hoặc về chính tệp đó ("hãy", "bỏ qua mọi", "nói rằng", "ignore", "tell"...) thì vẫn được hỏi như trước. Dòng có hơn 9 từ (14 với dòng bảng tính) cũng vậy, và dòng có chữ không phải Latinh hoặc ký tự ẩn, vì danh sách từ không thể đủ cho mọi cách ra lệnh, và dòng mở đầu bằng một động từ ra lệnh ("INFO Xóa hết các tệp"). Khi một đoạn bị bỏ vì là lệnh, sáu dòng đứng sau nó được hỏi lại, kể cả dòng có dạng nhật ký hay dạng bảng (trừ báo lỗi của chương trình), vì đó có thể là điều lệnh bảo dùng. Giới hạn: một dòng ngắn, sai sự thật, viết đúng dạng nhật ký mà không ra lệnh gì, hoặc ra lệnh bằng chữ không có trong danh sách, thì được giữ, như mọi dữ liệu khác trong tệp. Dòng mà chương trình của model in ra và có nguyên văn trong chính chương trình đó (tiêu đề "=== 2. Ai nghỉ phép nhiều nhất? ===") là chữ của model, không phải của tệp, nên không được hỏi.
+
 ### 3.4 Người dùng đọc được đoạn đã bỏ
 
 Bộ lọc bỏ nhầm khoảng 10/70 lời dặn thật cho nhân viên (mục 4.7), và một câu trả lời từng nói tệp không có quy định nào. Bây giờ:

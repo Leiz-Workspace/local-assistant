@@ -15,6 +15,7 @@ from difflib import SequenceMatcher
 
 from src.application.services.vietnamese_money import UNITS, amounts, plain_number
 from src.application.services.file_claim_guard import fold
+from src.application.services.file_turn_route import chart_into_file
 
 HEADING_CHARS = 80
 MAX_SECTIONS = 60
@@ -2224,7 +2225,12 @@ def plain_column(op, said):
 
 
 APART = re.compile(r"\b(?:khong|dung|chua|khoi) (?:\w+ ){0,2}(?:tinh|cong|gop)\b")
-NEW_COLUMN = re.compile(r"\b(?:them|chen|tao|bo sung) (?:\w+ ){0,2}cot\b")
+CHART_HEADER = re.compile(r"(?:bieu do|do thi|chart|graph)\b")
+# Not "vẽ thêm biểu đồ cột": a column chart is no new column, and the plan was told to add one
+# and left the chart out (live 2027-01-02).
+NEW_COLUMN = re.compile(
+    r"\b(?:them|chen|tao|bo sung) (?:\w+ ){0,2}(?<!\bbieu do )(?<!\bdo thi )cot\b"
+)
 
 
 def counts_apart(said):
@@ -2848,6 +2854,14 @@ def one_column(ops, said):
     It was planned as six, copies of the columns for electricity (measured 2026-12-31). A
     column with the same amount in every row holds it as a number that the totals take in.
     """
+    if any(op.get("op") == "add_chart" for op in ops):
+        # "Vẽ thêm biểu đồ cột vào tệp đó" also got a column "Biểu đồ" (live 2027-01-02).
+        ops = [
+            op
+            for op in ops
+            if op.get("op") != "add_column"
+            or not CHART_HEADER.match(fold(str(op.get("header"))).strip())
+        ]
     found = NEW_COLUMN.search(fold(said))
     made = [op for op in ops if op.get("op") == "add_column"]
     if not found or not made:
@@ -4268,6 +4282,15 @@ def plan_notes(ops, facts, words, said=""):
                 "- người dùng xin THÊM MỘT CỘT mới: kế hoạch phải có add_column; ô của cột mới "
                 f"là cột {column_name(wide + 1)} (sheet “{sheet}”), không ghi đè cột cũ"
             )
+    if (
+        facts.widths
+        and chart_into_file(said)
+        and not any(op.get("op") == "add_chart" for op in ops)
+    ):
+        notes.append(
+            "- người dùng xin VẼ BIỂU ĐỒ trong tệp: kế hoạch phải có add_chart với đúng ô tên "
+            "và ô số của bảng"
+        )
     notes += [
         f"- số {amount:,.0f}".replace(",", ".")
         + " người dùng nêu chưa được ghi vào ô nào: ghi vào ô có tên cột đúng nghĩa của nó"

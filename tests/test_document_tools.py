@@ -971,3 +971,19 @@ def test_a_title_written_as_in_a_url_is_read_back(written, title):
     from src.application.services.office_plan_contract import title_of
 
     assert title_of(written) == title
+
+
+def test_what_aevra_remembers_is_no_read_result():
+    """A notice on a project told of the user's allergy to shrimp (live 2027-01-02)."""
+    own = "Làm thông báo\n- (about_user) Dị ứng với tôm."
+    call = chat_tools.ToolCall(
+        "docx", "x", given=("Mã dự án: LT-4471", own), own_words=own, read=True
+    )
+    (data,) = document_tools.read_data(call)
+    assert "LT-4471" in data.decode() and "tôm" not in data.decode()
+    alone = chat_tools.ToolCall("docx", "x", given=(own,), own_words=own, read=True)
+    assert document_tools.read_data(alone) == ()
+    # A search that found nothing still makes every figure one without a source.
+    assert document_tools.read_something(alone)
+    alone.read = False
+    assert not document_tools.read_something(alone)

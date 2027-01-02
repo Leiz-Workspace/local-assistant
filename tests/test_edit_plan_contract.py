@@ -344,3 +344,61 @@ def test_a_missing_field_refuses_with_its_own_code(op, code):
     with pytest.raises(OfficePlanError) as caught:
         validate_edit_plan(plan([op]))
     assert caught.value.code == code
+
+
+def new_row(*more, values=("Bảo vệ",)):
+    """The operations of a plan that puts a row at 8 and goes on with ``more``."""
+    at = {"op": "insert_row", "sheet": "Chi phí", "at": 8, "values": list(values)}
+    return decode_edit_plan(json.dumps({"schema": "edit-plan-v2", "ops": [at, *more]}))
+
+
+def cell(place, **value):
+    return {"op": "set_cell", "sheet": "Chi phí", "cell": place, **value}
+
+
+def test_the_cells_of_a_new_row_go_into_it():
+    """One empty cell refused a right plan, eight times in a turn (live 2027-01-02)."""
+    (row, total) = new_row(
+        cell("B8", value="An Ninh 24"),
+        cell("C8", value=2500000),
+        cell("D8", value=""),
+        cell("C9", formula="=SUM(C3:C8)"),
+    )
+    assert row["values"] == ["Bảo vệ", "An Ninh 24", 2500000]
+    assert total["cell"] == "C9" and total["formula"] == "=SUM(C3:C8)"
+
+
+def test_a_cell_the_new_row_already_has_is_another_one():
+    kept = new_row(cell("A8", value="Khác"), cell("C8", formula="=SUM(C3:C8)"))
+    assert [op["op"] for op in kept] == ["insert_row", "set_cell", "set_cell"]
+    # An empty cell anywhere else is still no edit this contract has.
+    with pytest.raises(OfficePlanError):
+        new_row(cell("D5", value=""))
+
+
+def test_a_cell_beyond_a_gap_of_the_new_row_stays_a_cell():
+    """Filled up with empty cells, the row lost the formula it gets (fourth review)."""
+    kept = new_row(cell("C8", value=3), cell("E8", value="ít đá"))
+    assert kept[0]["values"] == ["Bảo vệ"]
+    assert [op.get("cell") for op in kept[1:]] == ["C8", "E8"]
+
+
+def test_an_empty_cell_that_clears_another_row_is_refused_as_before():
+    with pytest.raises(OfficePlanError):
+        new_row(cell("D8", value=""))
+
+
+def test_the_cells_of_two_rows_at_one_place_are_left_to_the_executor():
+    row = {"op": "insert_row", "sheet": "Chi phí", "at": 8}
+    plan = {
+        "schema": "edit-plan-v2",
+        "ops": [
+            {**row, "values": ["Bảo vệ", "An Ninh", 2500]},
+            {**row, "values": ["Vệ sinh", "Sạch Xanh", 1800]},
+            cell("D8", value="trả trước"),
+            cell("D9", value="trả sau"),
+        ],
+    }
+    kept = decode_edit_plan(json.dumps(plan))
+    assert [len(op["values"]) for op in kept[:2]] == [3, 3]
+    assert [op["cell"] for op in kept[2:]] == ["D8", "D9"]

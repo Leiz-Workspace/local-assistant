@@ -433,12 +433,14 @@ async def run_edit_plan(
     outputs,
     shown=(),
     again=False,
+    charts=(),
 ):
     """Run one file.edit_plan call end to end; raise EditPlanError with a finite code.
 
     ``shown`` is what the pictures attached to the message show (ADR-253). With ``again``
     the source is the copy that this turn has made already: nothing left to change there
-    means that the edit is done, not that it failed.
+    means that the edit is done, not that it failed. ``charts`` are those this turn has
+    drawn in the copy: the same ones once more would stand beside the first.
     """
     if runner is None or store is None or not sandbox_ready():
         raise EditPlanError("edit_unavailable", 503)
@@ -520,6 +522,9 @@ async def run_edit_plan(
         ops, corrected = [], False
         note += " Phần chữ người dùng yêu cầu thì CHƯA sửa được: hãy nói rõ điều này."
         seen += " Phần chữ bạn yêu cầu thì tôi chưa sửa được."
+    if again and ops and len(drawn := charts_of(ops)) == len(ops):
+        if all(chart in charts for chart in drawn):
+            return done_result(resolved)
     if resolved["suffix"] == "xlsx" and user_texts:
         left = checks.left_numbers(ops, await facts_of(resolved), str(user_texts[-1]))
         if left:
@@ -1721,6 +1726,15 @@ async def execute(runner, resolved, ops):
     return content, name
 
 
+def charts_of(ops):
+    """The charts a plan draws, without their titles, which differ from call to call."""
+    return [
+        {k: v for k, v in op.items() if k != "title"}
+        for op in ops
+        if op.get("op") == "add_chart"
+    ]
+
+
 async def keep(
     store,
     owner,
@@ -1799,6 +1813,8 @@ async def keep(
                 }
             ],
             **told,
+            # For ``charts`` of the next call; a replayed step brings them back (ADR-259).
+            **({"drawn": drawn} if (drawn := charts_of(ops)) else {}),
         },
     )
 

@@ -85,6 +85,32 @@ Hai lỗi lộ ra, đã sửa:
 - Thẻ duyệt và các thông báo tạm dừng gọi model đang chạy là "CORE" dù đó là UNRESTRICTED. Nay chúng ghi "model".
 - Giọng nói cần 14 GiB RAM trống mới khởi động (ADR-201). Khi CI chiếm RAM, nó chỉ báo không nạp được. Nay có mã riêng `memory_low` và câu nói rõ là thiếu RAM. Mức 14 GiB được giữ nguyên.
 
+### 4.5. Thử mọi phần với UNRESTRICTED (2027-01-02)
+
+Theo yêu cầu của chủ dự án, mọi phần của app được thử với UNRESTRICTED trước khi gom lỗi vào một PR. Ảnh, clip và giọng nói thử trên app chính; phần còn lại trên app riêng chạy mã của nhánh.
+
+| Phần | Kết quả |
+|---|---|
+| Sửa ảnh | chạy, giữ đúng phần không yêu cầu sửa |
+| Clip hai người nói chuyện | 8,3 giây, đúng hai câu thoại, đúng giọng nam và nữ, phụ đề đúng, có tiếng quán cà phê. Đưa clip cho chính app nghe lại: sai một chữ ("mình" thành "bình"). Từ lúc duyệt tới lúc có tệp 8 phút 4 giây, trong đó chat dừng 6 phút 15 giây |
+| Ghi âm 5 phút | tóm tắt đúng, 24,6 giây |
+| Bảng tính, Word, slide, PDF, mười tệp CSV | đúng sau khi sửa các lỗi dưới đây |
+| Nhật ký, báo lỗi, chạy Python | đúng sau khi sửa |
+| Ghi nhớ và xin quên | đúng sau khi sửa (ADR-255) |
+| API bằng khóa, ba mức suy nghĩ | đúng sau khi sửa (ADR-229, phụ lục 7) |
+| Google | chưa thử: tài khoản cần đăng nhập lại |
+| Micro thật | chưa thử |
+
+Phần lớn lỗi là của app và cũng ảnh hưởng tới CORE. Mỗi lỗi được ghi ở ADR của phần đó:
+
+- dòng nhật ký và dòng bảng bị bỏ nhầm vì giống lệnh: ADR-251, mục 3.3;
+- bảng chép tay, số dò bằng mắt, lũy thừa: ADR-252, mục 2.7 và 2.9;
+- biểu đồ cột thành một cột trống: ADR-230, mục 27;
+- ghi nhớ lọt vào tệp: ADR-233, mục 2.10; cột "Giá vốn" chép nhầm: ADR-237;
+- câu đố bị ghi nhớ, xin quên mà không quên: ADR-255;
+- câu trả lời dài qua khóa bị cắt: ADR-229; tra web thay cho lịch Google: ADR-213, mục 29;
+- ô "Loại tiếng động" của clip có lời thoại: ADR-241, mục 4.3.
+
 ## 5. Tài nguyên, chuyển đổi, quay lại
 
 - **Tài nguyên:** tệp model 7,4 GB và phần đọc ảnh 0,9 GB, đã có sẵn trên máy. `llama-server` dùng 8.598 MiB VRAM với ngữ cảnh 32K.
@@ -96,4 +122,4 @@ Hai lỗi lộ ra, đã sửa:
 - UNRESTRICTED là bản đã bỏ phần lớn lời từ chối. Nó trả lời những câu CORE từ chối; người dùng tự chịu trách nhiệm với nội dung đó.
 - Bước xét ảnh kết quả chưa được đo với ảnh có hại. Chỉ mới đo rằng nó không chặn nhầm ảnh vô hại: 28 ảnh, mỗi ảnh xét hai lượt (như clip và như ảnh sửa), không lượt nào bị chặn.
 - Chất lượng lập trình và ngữ cảnh dài chưa được so riêng.
-- Chưa thử sửa ảnh, clip có lời thoại và Google với UNRESTRICTED bằng một lượt thật.
+- Chưa thử Google và micro thật với UNRESTRICTED. Các câu hỏi đóng mới của ngày 2027-01-02 được đo với UNRESTRICTED; chưa đo lại với CORE.

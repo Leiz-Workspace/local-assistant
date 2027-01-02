@@ -200,3 +200,7 @@ Khi viết hướng dẫn cho app ngoài mạng, mỗi endpoint đã được g�
 - **Rủi ro chấp nhận:** bốn principal cùng dùng hết 4 lần mỗi phút thì hết 16 lần chung, chủ phải chờ tới phút sau. Khi cấp nhiều khóa thì cần dành riêng một phần cho chủ.
 - **Riêng tư:** log không ghi câu tìm; lỗi kiểm dữ liệu không trả lại nội dung đã gửi. Câu tìm được gửi tới Yandex hoặc Mwmbl, như khi chat tìm web.
 - **Rollback:** bỏ dòng `/web/search` khỏi `ALLOWED`.
+
+## Phụ lục 7: câu trả lời dài và mức suy nghĩ qua khóa (2027-01-02)
+
+`/v1/chat/completions` giữ trần 256 KiB cho cả luồng, tức khoảng 1.000 token kể cả phần suy nghĩ. Câu trả lời dài hơn, và hầu hết câu ở mức `balanced` và `deep`, kết thúc bằng `inference_unavailable`. Trần nay tính theo số token được cấp, như đường của trang web; giới hạn 120 giây giữ nguyên. Thử trên app riêng với UNRESTRICTED: `fast` 4 giây, `balanced` 13 giây, `deep` 105 giây, bài viết 2.226 token 29 giây, cả bốn đều trọn vẹn.

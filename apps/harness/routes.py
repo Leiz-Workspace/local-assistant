@@ -162,6 +162,7 @@ from src.application.services.code_intent import (
     chart_request,
     code_inputs,
     code_intent,
+    may_run,
     file_suffix,
     kept_suffix,
     opened_to_edit,
@@ -216,6 +217,7 @@ from src.application.services.file_turn_answer import (
     status_line,
 )
 from src.application.services.file_turn_route import (
+    chart_into_file,
     keeps_data_path,
     orders_edit,
     wants_edit,
@@ -1508,13 +1510,51 @@ def data_turn(request, owner, body, latest, creating):
 
     A routed edit command is always an edit. The audit line carries a count only.
     """
-    if getattr(getattr(request, "state", None), "file_code_inputs", None) is not None:
+    state = getattr(request, "state", None)
+    if getattr(state, "file_code_inputs", None) is not None:
         return False
-    data = len(turn_code_inputs(request, owner, body))
-    if not keeps_data_path(latest, data_attachments=data, creating=creating):
+    inputs = turn_code_inputs(request, owner, body)
+    data = len(inputs)
+    if (
+        inputs
+        and chart_into_file(latest)
+        and all(item.name.lower().endswith(".xlsx") for item in inputs)
+    ):
+        # Only a workbook can hold a chart, and file.edit_plan draws it there.
+        return False
+    needed = getattr(state, "program_needed", None) is True and data > 0
+    if not needed and not keeps_data_path(
+        latest, data_attachments=data, creating=creating
+    ):
         return False
     LOGGER.info("file_turn_data_path owner_id=%s data=%d", owner, data)
     return True
+
+
+async def note_program_need(request, service, owner, body, messages, creating):
+    """Ask CORE whether the turn needs a program where its words do not say so.
+
+    Only about a message with data files, or one on code with a word for running it; never about
+    an edit, a new document or a command.
+    """
+    state = getattr(request, "state", None)
+    latest = latest_user_text(messages)
+    if state is None or creating or is_courtesy(body) or latest.lstrip()[:1] == "/":
+        return
+    if getattr(code_runner_of(request.app), "ready", False) is not True:
+        return
+    if getattr(state, "file_code_inputs", None) is not None:
+        return
+    # "Có, làm đi" stands for the edit it agrees to.
+    if wants_edit(latest) or wants_edit(asked_change(body)):
+        return
+    names = [item.name for item in turn_code_inputs(request, owner, body)]
+    if code_intent(latest, data_attachments=len(names)):
+        return
+    if names or may_run(latest):
+        state.program_needed = await request_intent.needs_program(
+            service.inference, latest, names, previous_offer(messages)
+        )
 
 
 def asked_change(body):
@@ -3110,7 +3150,14 @@ async def sum_table_files(request, owner, body):
     for item in files:
         file = as_read(item)
         if not (file.cut or file.copy) and is_table_file(item.name):
-            facts = await asyncio.to_thread(table_facts, file.text)
+            # A table in an old encoding is read by the host, which puts its own line above.
+            head, blank, rows = file.text.partition("\n\n")
+            whole = (
+                rows
+                if blank and head.startswith(attached_orders.HOST_HEAD)
+                else file.text
+            )
+            facts = await asyncio.to_thread(table_facts, whole)
         elif file.file_id is not None and store is not None:
             kind = "artifacts" if file.copy else "files"
             facts = await asyncio.to_thread(
@@ -4696,6 +4743,8 @@ async def run_agent_registry(
                 )
             return sent
     creating = bool(creation.requested)
+    if resumed is None and wish is None:
+        await note_program_need(request, service, owner, body, messages, creating)
     agreed = agreed_offer(latest, previous_offer(messages))
     if (
         file_inputs
@@ -4800,7 +4849,8 @@ async def run_agent_registry(
             latest,
             data_attachments=len(inputs),
             creating=creating,
-        ),
+        )
+        or getattr(getattr(request, "state", None), "program_needed", None) is True,
         # file.search beyond the cap only with a validated RAG scope, and the workspace
         # tools only with an owned workspace and a workspace question (ADR-209 §10.3, §11).
         rag_scope=rag_scope(request, owner, body),
@@ -4814,6 +4864,7 @@ async def run_agent_registry(
             *raw_user_texts(messages),
             *(as_read(x).text for x in (*body.attachments, *earlier_files(body))),
         ),
+        code_typed=raw_user_texts(messages),
         files_check=partial(
             request_intent.needs_files,
             service.inference,
@@ -4983,6 +5034,10 @@ async def run_agent_registry(
     if not named and (body.attachments or earlier_files(body)):
         # A tool that opens an attached file reads it without its orders too.
         registry.without_orders = partial(file_orders.without_orders, service.inference)
+    # What the host worked out of the tables stands above their text already.
+    registry.table_lines = tuple(
+        item._sums for item in (*body.attachments, *earlier_files(body)) if item._sums
+    )
     items = (*body.attachments, *earlier_files(body))
     registry.left_whole = frozenset(
         str(as_read(item).file_id) for item in items if getattr(item, "_whole", False)

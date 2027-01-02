@@ -1259,7 +1259,7 @@ def test_single_delta(auth_settings, tmp_path, monkeypatch):
     (text,) = content_frames(response.text)
     assert text == (
         "Bản sửa đã sẵn sàng để tải.\n\n"
-        f'> Tệp mới: `"{HOST_COPY}"` (tải ở thẻ code.run). Tệp gốc bạn gửi giữ nguyên.'
+        f'> Tệp mới: `"{HOST_COPY}"` (tải ở thẻ của tệp). Tệp gốc bạn gửi giữ nguyên.'
     )
     kinds = [
         (event, data if data == "[DONE]" else None)

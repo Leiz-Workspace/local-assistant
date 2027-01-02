@@ -608,7 +608,9 @@ export function playerArtifacts(artifacts) {
 /** The closed plan-progress record of one `plan.update` frame (ADR-212 §6.1): ids and counters only. */
 export function normalizePlanUpdate(payload) {
   if (!plainObject(payload)) return null;
-  const state = PLAN_STATES.has(payload.state) ? payload.state : null;
+  // A step that waits for the user's approval is told as rejected: it no longer runs.
+  const told = payload.state === "rejected" ? "failed" : payload.state;
+  const state = PLAN_STATES.has(told) ? told : null;
   const step = Number.isInteger(payload.step) ? payload.step : null;
   const total = Number.isInteger(payload.total) ? payload.total : null;
   const completed = Number.isInteger(payload.completed) ? payload.completed : null;
@@ -624,29 +626,28 @@ export function normalizePlanUpdate(payload) {
   };
 }
 
-/** The one plan card of a message: the latest update wins; a finished state freezes the card. */
+/**
+ * The one plan card of a message: the latest update wins; a finished plan freezes the card. A turn
+ * without a plan (no run_id) finishes each of its steps, so a finished step freezes nothing.
+ */
 export function mergePlanUpdate(current, record) {
   if (!record) return current instanceof Object ? current : null;
-  if (current instanceof Object && PLAN_DONE.has(current.state)) return current;
+  if (current instanceof Object && typeof current.run_id === "string" && PLAN_DONE.has(current.state)) return current;
   return record;
 }
 
 /**
  * The Vietnamese copy of the plan progress card, or null when there is nothing to show.
- * Only a planner run (with a run_id) has a real step total; an agent turn without a plan
- * reports its steps so far, since its frame total is the host's cap, not a plan.
+ * Only a planner run (with a run_id) has a real step total. An agent turn without a plan shows the
+ * step that runs; its finished steps are counted above the answer (stepsSummaryView), and a second
+ * count here said "0 bước" when the first step had failed.
  */
 export function planCardView(plan) {
   if (!(plan instanceof Object) || !PLAN_STATES.has(plan.state)) return null;
   const share = plan.total > 0 ? Math.min(plan.completed, plan.total) : 0;
-  const planned = typeof plan.run_id === "string";
-  let text;
-  if (plan.state === "running") {
-    text = planned ? `Đang thực hiện bước ${plan.step}/${plan.total}…` : `Đang thực hiện bước ${plan.step}…`;
-  } else {
-    text = planned ? `Đã hoàn thành ${share}/${plan.total} bước.` : `Đã hoàn thành ${share} bước.`;
-  }
-  return { running: plan.state === "running", text };
+  const planned = typeof plan.run_id === "string", running = plan.state === "running";
+  if (!planned) return running ? { running, text: `Đang thực hiện bước ${plan.step}…` } : null;
+  return { running, text: running ? `Đang thực hiện bước ${plan.step}/${plan.total}…` : `Đã hoàn thành ${share}/${plan.total} bước.` };
 }
 
 const PLAN_STATES = new Set(["running", "completed", "failed", "paused", "cancelled"]);

@@ -255,13 +255,52 @@ async def test_the_route_asks_nothing_while_it_cannot_help(monkeypatch):
     "reply,sounds,said",
     [
         (
-            dict(without_sounds=False, asks_for_sounds=True, kind=" tiếng  sóng "),
+            dict(
+                only_speech=False,
+                without_sounds=False,
+                asks_for_sounds=True,
+                kind=" tiếng  sóng ",
+            ),
             "tiếng sóng",
             True,
         ),
-        (dict(without_sounds=False, asks_for_sounds=True, kind=""), "", True),
-        (dict(without_sounds=False, asks_for_sounds=False, kind="còi"), "", False),
-        (dict(without_sounds=True, asks_for_sounds=True, kind="sóng"), None, True),
+        (
+            dict(
+                only_speech=False, without_sounds=False, asks_for_sounds=True, kind=""
+            ),
+            "",
+            True,
+        ),
+        (
+            dict(
+                only_speech=True,
+                without_sounds=False,
+                asks_for_sounds=True,
+                kind="tiếng nói của hai người bạn",
+            ),
+            "",
+            False,
+        ),
+        (
+            dict(
+                only_speech=False,
+                without_sounds=False,
+                asks_for_sounds=False,
+                kind="còi",
+            ),
+            "",
+            False,
+        ),
+        (
+            dict(
+                only_speech=False,
+                without_sounds=True,
+                asks_for_sounds=True,
+                kind="sóng",
+            ),
+            None,
+            True,
+        ),
         # A clip has its sounds unless the message clearly wants none.
         (dict(nothing=1), "", None),
     ],

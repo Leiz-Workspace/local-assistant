@@ -140,6 +140,17 @@ UNMADE_KINDS = {
     "or it is about a file that exists already",
 }
 # Where the figures a program works with come from, on a turn with data files.
+PROGRAM_TASKS = {
+    "compute": "the answer has to be worked out from the rows of the files: a count, a total, an "
+    "average, a ranking, the highest or lowest, a share, a comparison of totals, a match between "
+    "two tables, or a chart",
+    "run": "the user wants a program or code to be run, tried or tested, now, to see what it "
+    "gives",
+    "read": "the answer stands in the files as it is, or is a summary, a translation, an "
+    "explanation or an opinion about them, one value of one row included",
+    "other": "anything else: a change in a file, a new document, code that is only to be written "
+    "or explained, general knowledge, talk",
+}
 FIGURE_SOURCES = {
     "files": "the message asks for a value, a total, a comparison, a list or a chart of what these "
     "files hold, by their name, their kind or their subject, or it goes on with such a request",
@@ -359,9 +370,10 @@ CLIP_EFFECTS_SCHEMA = {
     "properties": {
         "without_sounds": {"type": "boolean"},
         "asks_for_sounds": {"type": "boolean"},
+        "only_speech": {"type": "boolean"},
         "kind": {"type": "string", "maxLength": 200},
     },
-    "required": ["without_sounds", "asks_for_sounds", "kind"],
+    "required": ["without_sounds", "asks_for_sounds", "kind", "only_speech"],
     "additionalProperties": False,
 }
 CLIP_EFFECTS_QUESTION = (
@@ -378,7 +390,8 @@ CLIP_EFFECTS_QUESTION = (
     "they ask only for music.\n"
     "kind: when asks_for_sounds is true, the sounds they ask to hear, in their own words and "
     "language, such as tiếng sóng vỗ rì rào; otherwise empty. Music and spoken words are not such "
-    "sounds."
+    "sounds.\n"
+    "only_speech is true when all that is in kind is somebody who talks or a conversation."
 )
 
 SHAPES = ("square", "tall", "wide", "long_tall", "long_wide", "not_said")
@@ -685,6 +698,33 @@ async def needs_files(inference, text, names, before=None):
     return needed
 
 
+async def needs_program(inference, text, names, before=None):
+    """Whether a message needs a program run now; None when nobody could tell.
+
+    Asked where the words of the message do not say it: "Cộng doanh thu của cả 10 tệp" and
+    "viết hàm …, chạy thử" had no Python tool, and the model added up by itself (2027-01-02).
+    """
+    question = (
+        "Choose what an assistant has to do for the user's message. It can run a Python "
+        "program.\n"
+        + "\n".join(f"{name}: {meaning}." for name, meaning in PROGRAM_TASKS.items())
+        + "\nfiles are the tables and data of the chat; there may be none. assistant_before is "
+        "the end of the assistant's last answer. Use it only for a short message that goes on "
+        "with it."
+    )
+    schema = {
+        "type": "object",
+        "properties": {"task": {"type": "string", "enum": list(PROGRAM_TASKS)}},
+        "required": ["task"],
+        "additionalProperties": False,
+    }
+    data = {**after(text, before), "files": [name[:120] for name in names]}
+    answer = await ask(inference, "program", question, schema, data)
+    task = None if answer is None else answer["task"]
+    LOGGER.info("request_intent kind=program task=%s", task)
+    return None if task is None else task in ("compute", "run")
+
+
 async def wants_one_file(inference, text, kind, before=None):
     """Whether the user asks for one ``kind`` file ("docx"), or None without an answer.
 
@@ -766,7 +806,8 @@ async def wished_effects(inference, text):
     if unwanted:
         return None, True
     # CORE likes to name sounds nobody asked for; those are left to the caption of the scene.
-    said = answer["asks_for_sounds"] is True
+    # "tiếng nói của hai người bạn" is the talk itself, which has its own voices (2027-01-02).
+    said = answer["asks_for_sounds"] is True and answer["only_speech"] is not True
     return " ".join(answer["kind"].split()) if said else "", said
 
 

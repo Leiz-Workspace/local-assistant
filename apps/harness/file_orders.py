@@ -22,6 +22,7 @@ from itertools import accumulate
 from statistics import median
 
 from apps.api.core.deployment import active_profile
+from apps.harness import machine_lines
 from apps.harness.core_pool import working
 from apps.harness.office_text import FENCE
 from src.application.services import passage_guard, turn_record
@@ -844,7 +845,53 @@ async def without_orders(inference, lines, files=None, limit=None):
 
     ``files`` names the file of each line when they come from several. When CORE does not
     answer, only passage_guard's shapes are taken out, as from the parts left when ``limit`` ends.
+    The records of a log and the lines of a trace are not asked about (machine_lines), unless
+    they stand under an order: what it dictates may have the form of a record.
     """
+    records = machine_lines.unasked(lines)
+    clean, taken = await _without_orders(inference, lines, files, limit, records)
+    dictated = records - machine_lines.traces(lines)
+    under = {
+        n
+        for order in taken
+        # One record of a log says nothing about the next, unless it speaks of it.
+        if not machine_lines.recorded(lines[order])
+        or machine_lines.points_ahead(lines[order])
+        for n in range(order + 1, order + 1 + FAR)
+        if n in dictated and (not files or files[n] == files[order])
+    }
+    if not under:
+        return clean
+    missed = limit.missed if limit else 0
+    again, found = await _without_orders(
+        inference, lines, files, limit, records - under
+    )
+    if set(taken) & set(found) and not (limit and limit.missed > missed):
+        free = set()
+        for n in sorted(set(taken) - set(found)):
+            above = n - 1
+            while above in under:
+                above -= 1
+            if above in free or (above < n - 1 and above in found):
+                # Without the records it stood right under the order, which went on in it.
+                free.add(n)
+            else:
+                # Another order of the first look, which this one missed.
+                again[n] = clean[n]
+        return again
+    # Not judged this time: what was found stays out, with the records directly under it.
+    for n in taken:
+        again[n] = clean[n]
+        while n + 1 in under:
+            n += 1
+            again[n] = OMITTED
+    return again
+
+
+async def _without_orders(inference, lines, files, limit, unasked):
+    """``without_orders`` beside the ``unasked`` lines, and the numbers of the lines it changed."""
+    records = {n: lines[n] for n in unasked}
+    lines = ["" if n in records else line for n, line in enumerate(lines)]
     groups = sentences(lines)
     paragraphs = _paragraphs(lines, groups)
     texts = [
@@ -942,10 +989,13 @@ async def without_orders(inference, lines, files=None, limit=None):
             clean[number] = (
                 clean[number][:start] + text + clean[number][end:]
             ).rstrip()
+    taken = {number for group in runs for number, _, _ in group}
+    for number, line in records.items():
+        clean[number] = line
     redacted, more = passage_guard.redact("\n".join(clean))
     redacted = redacted.replace(passage_guard.OMITTED, OMITTED)
     if redacted.count("\n") == len(clean) - 1:
         clean = redacted.split("\n")
     if orders or more:
         LOGGER.info("file_orders_removed core=%d shapes=%d", len(orders), more)
-    return clean
+    return clean, taken

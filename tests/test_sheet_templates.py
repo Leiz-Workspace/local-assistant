@@ -1935,3 +1935,154 @@ def test_words_that_name_nothing_are_no_missing_part():
     assert only_a_link(template, "12 cho") and only_a_link(template, "mỗi ngày")
     for words in ("trong 5 năm", "phí hồ sơ", "mỗi tuần", "ngày"):
         assert not only_a_link(template, words)
+
+
+def test_three_products_are_no_twelve_months():
+    """The sums of three products filled a year, each of them four times (2027-01-02)."""
+    template = sheet_templates.library()["tong-quan-kinh-doanh"]
+    first = template["sheets"][0]
+
+    def cycled(*sales):
+        sheets = {s["id"]: {"inputs": {}, "rows": []} for s in template["sheets"]}
+        sheets[first["id"]]["rows"] = [{"dt": one} for one in sales]
+        return sheet_templates.cycled(template, {"sheets": sheets})
+
+    assert cycled(*[36, 112, 92] * 4)
+    # One amount for every month, two halves of a year, a short table, figures of their own.
+    assert not cycled(*[10] * 12)
+    assert not cycled(*[10] * 6, *[12] * 6)
+    assert not cycled(36, 112, 92)
+    assert not cycled(*range(12))
+    assert not cycled()
+
+
+def test_a_request_without_figures_is_read_with_the_reply_before_it():
+    reply = {"role": "assistant", "content": "x" * 3000 + "Cà phê: 112.200.467"}
+    call = SimpleNamespace(messages=[reply, {"role": "user", "content": "…"}])
+    told = sheet_files.told_before(call, "Làm Excel tổng hợp từ kết quả đó")
+    assert told.endswith("Cà phê: 112.200.467")
+    assert len(told) == sheet_files.BEFORE_CHARS
+    assert sheet_files.told_before(call, "Làm Excel chi 5 triệu") == ""
+    assert sheet_files.told_before(SimpleNamespace(messages=[]), "Làm Excel") == ""
+
+
+@pytest.mark.asyncio
+async def test_the_picker_is_told_the_reply_before(monkeypatch):
+    seen = []
+
+    async def asked(inference, question, schema, now):
+        seen.append(question)
+        return {"template": sheet_files.OTHER}
+
+    monkeypatch.setattr(sheet_files, "asked", asked)
+    await sheet_files.picked(None, LIBRARY, "tổng hợp", None, before="Cà phê: 112")
+    await sheet_files.picked(None, LIBRARY, "tổng hợp", None)
+    assert "“Cà phê: 112”" in seen[0] and "last reply" not in seen[1]
+
+
+def test_the_sales_of_a_product_are_not_its_cost():
+    """Sales stood under "Giá vốn", and the total of the answer was a row (2027-01-02)."""
+    template = LIBRARY["doanh-thu-san-pham"]
+    (sheet,) = template["sheets"]
+    columns = sheet_templates.asked_columns(sheet)
+    rows = [
+        dict(ten="Cà phê", sl=935, gia=120000.5, von=112200467.5),
+        dict(ten="Nước mắm", sl=1124, gia=82000.5, von=60000),
+        dict(ten=None, sl=2059, gia=None, von=112260467.5),
+    ]
+    kept = sheet_templates.without_sum_row(rows, columns)
+    assert kept == rows[:2]
+    for label, left in (("Tổng cộng", 2), ("TỔNG", 2), ("Tổng hợp", 3)):
+        named = [*rows[:2], {**rows[2], "ten": label}]
+        assert len(sheet_templates.without_sum_row(named, columns)) == left
+    sheet_templates.without_results(kept, sheet)
+    assert [row["von"] for row in kept] == [None, 60000]
+    # A kind chosen from a list is a name too.
+    chosen = [
+        dict(key="viec", kind="choice"),
+        dict(key="noi"),
+        dict(key="tien", kind="money"),
+    ]
+    spent = [
+        dict(viec="Đổ xăng", noi="Petrolimex", tien=1e5),
+        dict(viec="Thay dầu", noi="Minh", tien=1.5e5),
+        dict(viec="Sửa chữa", noi=None, tien=2.5e5),
+    ]
+    assert sheet_templates.without_sum_row(spent, chosen) == spent
+    # One piece at its price: the same amount in two cells may be meant.
+    one = [dict(ten="Tủ", sl=1, gia=5e6, von=5e6)]
+    sheet_templates.without_results(one, sheet)
+    assert one[0]["von"] == 5e6
+    # Goods paid in full: "đã trả" is the same amount and stays (review 2027-01-02).
+    goods = LIBRARY["theo-doi-vat-tu"]["sheets"][0]
+    paid = [{column["key"]: None for column in goods["columns"]}]
+    count, price = re.fullmatch(
+        r"\{(\w+)\}\*\{(\w+)\}",
+        next(c["formula"] for c in goods["columns"] if "}*{" in c.get("formula", "")),
+    ).groups()
+    paid[0].update({count: 50, price: 90000, "tra": 4500000})
+    sheet_templates.without_results(paid, goods)
+    assert paid[0]["tra"] == 4500000
+
+
+def test_only_a_nameless_row_that_adds_up_is_a_total():
+    columns = sheet_templates.asked_columns(LIBRARY["doanh-thu-san-pham"]["sheets"][0])
+    rows = [dict(ten="A", sl=2), dict(ten="B", sl=3)]
+    for last in (dict(ten="C", sl=5), dict(ten=None, sl=4), dict(ten=None, sl=None)):
+        assert sheet_templates.without_sum_row([*rows, last], columns)[-1] == last
+    unnamed = [dict(ten=None, sl=2), dict(ten=None, sl=3), dict(ten=None, sl=5)]
+    assert sheet_templates.without_sum_row(unnamed, columns) == unnamed
+    assert sheet_templates.without_sum_row(rows, columns) == rows
+
+
+def test_a_week_that_repeats_is_a_week():
+    template = LIBRARY["lich-cong-tac-tuan"]
+    sheets = {s["id"]: {"inputs": {}, "rows": []} for s in template["sheets"]}
+    for sheet in template["sheets"]:
+        keys = [column["key"] for column in sheet_templates.asked_columns(sheet)]
+        sheets[sheet["id"]]["rows"] = [
+            dict.fromkeys(keys, text) for text in ["Họp giao ban", "Đi cơ sở"] * 6
+        ]
+    for sheet in template["sheets"]:
+        for column in sheet_templates.asked_columns(sheet):
+            assert column.get("kind") not in ("money", "number")
+    assert not sheet_templates.cycled(template, {"sheets": sheets})
+
+
+SALES = "Cà phê 112.200.467,50; Nước mắm 92.168.562,00; Gạo ST25 36.352.512,00"
+
+
+@pytest.mark.parametrize(
+    ("rows", "left_out"),
+    [
+        ([("Cà phê", 1, None), ("Nước mắm", 1, None), ("Gạo ST25", 1, None)], True),
+        (
+            [
+                ("Cà phê", 935, 120000.5),
+                ("Nước mắm", 1124, 82000.5),
+                ("Gạo ST25", 1024, 35500.5),
+            ],
+            False,
+        ),
+    ],
+)
+def test_a_table_without_the_amounts_of_the_reply_is_refused(rows, left_out):
+    """It held a count of 1 for each product and no sales at all (live 2027-01-02)."""
+    template = LIBRARY["doanh-thu-san-pham"]
+    (sheet,) = template["sheets"]
+    values = dict(
+        title="T",
+        unit="",
+        period="",
+        left=[],
+        sheets={
+            sheet["id"]: dict(
+                inputs={},
+                rows=[dict(ten=ten, sl=sl, gia=gia) for ten, sl, gia in rows],
+                size=None,
+            )
+        },
+    )
+    today = date(2027, 1, 2)
+    assert sheet_files.reply_left_out(template, values, SALES, today) is left_out
+    assert not sheet_files.reply_left_out(template, values, "", today)

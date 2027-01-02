@@ -27,12 +27,16 @@ from src.application.services.memory_extractor import (
     aliases_for,
     build_extract_messages,
     build_extract_schema,
+    build_confirm_messages,
+    build_confirm_schema,
     build_parts_messages,
     build_parts_schema,
     editable_aliases,
     event_ops,
     in_typed_words,
     is_duplicate,
+    confirmed_deletes,
+    doubtful_deletes,
     message_parts,
     parse_extract_output,
     plan_operations,
@@ -53,6 +57,8 @@ from src.application.services.memory_summary import (
 )
 
 LOGGER = logging.getLogger(__name__)
+# For the one question on what to forget, inside the time of the whole job.
+CONFIRM_SECONDS = 6
 QUEUE_SIZE = 32
 MAX_TRIES = 5
 FEED_SIZE = 128
@@ -482,6 +488,24 @@ class MemoryJobs:
         parsed = in_typed_words(
             parse_extract_output(raw, editable), turn.user_text, told, gone, aliases
         )
+        doubtful = doubtful_deletes(
+            parsed, aliases, told, gone, (turn.user_text, turn.previous_user_text)
+        )
+        confirmed = frozenset()
+        if doubtful:
+            try:
+                async with asyncio.timeout(CONFIRM_SECONDS):
+                    raw, report = await inference.plan(
+                        build_confirm_messages(turn.user_text, doubtful),
+                        schema=build_confirm_schema(doubtful),
+                        max_output_tokens=PARTS_OUTPUT_TOKENS,
+                    )
+                confirmed = confirmed_deletes(raw, doubtful)
+            except AdmissionPreempted:
+                raise
+            except Exception as error:
+                # Unconfirmed, these stay; what else the message told is still saved.
+                LOGGER.warning("memory_confirm_failed type=%s", type(error).__name__)
         # Read again: the owner may have edited or removed entries during the call.
         fresh = self.store.view(owner)
         # A card of this same turn never blocks the grounded save; the card is resolved after
@@ -497,6 +521,7 @@ class MemoryJobs:
             same_turn=same_turn_texts(turn, fresh),
             told=told,
             gone=gone,
+            confirmed=confirmed,
         )
         if not ops:
             return "none", drops[-1] if drops else None, (0, 0, 0, len(drops))

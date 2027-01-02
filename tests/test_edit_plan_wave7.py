@@ -15,16 +15,26 @@ import pytest
 
 from apps.harness import edit_plan_checks as checks
 from apps.harness import edit_plan_tool
-from src.application.services.agent_loop import CHART_NUDGE, CODE_RETRY, AgentLoop
+from src.application.services.agent_loop import (
+    CHART_NUDGE,
+    CODE_RETRY,
+    COMPUTE_NUDGE,
+    AgentLoop,
+)
 from src.application.services.code_intent import (
     CodeInput,
     chart_request,
     code_intent,
 )
 from src.application.services.file_turn_route import keeps_data_path
-from src.application.services.tool_registry import ToolRegistry
+from src.application.services.tool_registry import (
+    CREATE_TOOLS,
+    CreationFlags,
+    ToolRegistry,
+)
 from src.infrastructure.artifact_store import ArtifactStore
 from tests.test_agent_file_code import FakeRunner, done
+from tests.test_agent_create_tools import ReadyTools as CreateTools
 from tests.test_code_run_tool import ReadyTools, Retrieval
 from tests.test_edit_plan_wave5 import Recording
 from tests.test_edit_plan_wave6 import deck, saved, shape_op
@@ -575,19 +585,20 @@ def store(tmp_path):
     opened.close()
 
 
-def chart_loop(store, steps, ask=DRAW, inputs=True, max_steps=4):
+def chart_loop(store, steps, ask=DRAW, inputs=True, max_steps=4, **tools):
     """An O3 loop that offers code.run on a data turn; the runner is a stub."""
     content = b"ten,so\nXeng,5\n"
     source = CodeInput("inline-1", "kho.csv", len(content), None, content)
     runner = FakeRunner()
     registry = ToolRegistry(
-        ReadyTools(),
+        tools.pop("chat", None) or ReadyTools(),
         uuid4(),
         retrieval=Retrieval(),
         store=store,
         code_runner=runner,
         code_requested=True,
         code_inputs=(source,) if inputs else (),
+        **tools,
     )
     model = Recording(steps)
     loop = AgentLoop(
@@ -796,3 +807,111 @@ def test_a_name_without_its_start_finds_its_one_file(source, names, chosen):
             edit_plan_tool.edit_plan_args({"source": source}, inputs)
     else:
         assert edit_plan_tool.edit_plan_args({"source": source}, inputs)[0] == chosen
+
+
+# --- figures read off a table by eye ---------------------------------------------------------
+
+
+BY_EYE = "Lương: 13.400.000, 13.100.000, 14.400.000, 10.700.000, 14.100.000."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("steps", "lines", "told"),
+    [
+        ([(BY_EYE, []), ("", RUN), ("Xong.", [])], (), True),
+        ([(BY_EYE, []), ("Vẫn vậy.", [])], (), True),
+        # The host worked them out itself, or a program did.
+        ([(BY_EYE, [])], (BY_EYE,), False),
+        ([("", RUN), (BY_EYE, [])], (), False),
+        ([("Có 14 người.", [])], (), False),
+    ],
+)
+async def test_figures_read_by_eye_are_computed_once(store, steps, lines, told):
+    ask = "Lương trung bình phòng Kho là bao nhiêu?"
+    loop, model, runner, messages = chart_loop(store, steps, ask)
+    loop.registry.table_lines = lines
+    result = await loop.run(messages)
+    assert model.calls == len(steps)
+    assert result.answer.startswith(steps[-1][0])
+    nudge = {"role": "user", "content": COMPUTE_NUDGE}
+
+    assert any(nudge in seen for seen in model.seen) is told
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("known", ["no need of the files", "an earlier answer"])
+async def test_right_figures_that_are_not_of_the_table_are_left_alone(store, known):
+    """A loan worked out beside an old table was sent to a program on that table (review)."""
+    loop, model, _, messages = chart_loop(store, [(BY_EYE, [])], "Tính lãi khoản vay")
+    if known == "an earlier answer":
+        loop.registry.conversation = ({"role": "assistant", "content": BY_EYE},)
+    else:
+
+        async def check():
+            return False
+
+        loop.registry.files_check = check
+    result = await loop.run(messages)
+    assert result.answer.startswith(BY_EYE) and model.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_program_that_failed_after_the_reminder_runs_once_more(store):
+    """The answer then named two people with the most days off; there is one (live)."""
+    steps = [(BY_EYE, []), ("", RUN), (BY_EYE, []), ("", RERUN), ("Có 14 người.", [])]
+    loop, model, runner, messages = chart_loop(
+        store, steps, "Lương phòng Kho?", max_steps=6
+    )
+    runner.results = [broken()]
+    result = await loop.run(messages)
+    assert model.seen[1][-1] == {"role": "user", "content": COMPUTE_NUDGE}
+    assert model.seen[3][-1] == {"role": "user", "content": CODE_RETRY}
+    assert len(runner.calls) == 2 and result.answer == "Có 14 người."
+
+
+@pytest.mark.asyncio
+async def test_a_second_failure_after_the_reminder_is_the_last(store):
+    steps = [(BY_EYE, []), ("", RUN), (BY_EYE, []), ("", RERUN), (BY_EYE, [])]
+    loop, model, runner, messages = chart_loop(
+        store, steps, "Lương phòng Kho?", max_steps=8
+    )
+    runner.results = [broken(), broken()]
+    result = await loop.run(messages)
+    assert len(runner.calls) == 2 and model.calls == 5
+    assert result.answer.startswith(BY_EYE)
+
+
+@pytest.mark.asyncio
+async def test_no_program_is_asked_for_once_the_tool_is_spent(store):
+    """The reminder ordered a call that the turn no longer offered (fourth review)."""
+    steps = [(BY_EYE, []), ("", RUN), ("", RERUN), (BY_EYE, [])]
+    loop, model, runner, messages = chart_loop(
+        store, steps, "Lương phòng Kho?", max_steps=8
+    )
+    runner.results = [broken(), broken()]
+    await loop.run(messages)
+    assert len(runner.calls) == 2 and model.calls == 4
+
+
+@pytest.mark.asyncio
+async def test_the_file_is_asked_for_after_the_program(store):
+    """The reminder to compute took the place of the one for the Word file (fourth review)."""
+    ask = "Tạo file Word báo cáo lương trung bình từng phòng, chạy Python để tính cho đúng"
+    steps = [
+        (BY_EYE, []),
+        ("", RUN),
+        ("Lương trung bình là 5.", []),
+        ("Không tạo.", []),
+    ]
+    loop, model, runner, messages = chart_loop(
+        store,
+        steps,
+        ask,
+        max_steps=8,
+        chat=CreateTools(CREATE_TOOLS.values()),
+        creation=CreationFlags(documents=True).for_request(ask),
+    )
+    await loop.run(messages)
+    assert len(runner.calls) == 1
+    assert "doc.create_docx" in model.seen[3][-1]["content"]

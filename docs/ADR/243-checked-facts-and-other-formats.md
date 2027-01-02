@@ -72,6 +72,10 @@ Chủ dự án hỏi bốn việc sau khi có kho mẫu:
    - Từ chỉ họ hàng người dùng viết ("bà ngoại Sáu", "cậu Phong", "dì Hoa") thắng lựa chọn của CORE với người kể; trước đó chúng thành "mẹ" và "chú". Từ ai cũng gọi được ("chị Mai", "bà Hiên") thì không, vì có thể là vợ hay mẹ của người kể.
 47. **"Truyện ngắn kể bằng lời của..." luôn vào mẫu truyện ngắn.** Mô tả của mẫu "Bài văn kể chuyện" có cụm "bằng lời nhân vật" nên câu này từng thành bài văn ở trường dài 850 chữ. Đã sửa mô tả hai mẫu.
 
+### Tờ rơi, áp phích, thực đơn (2027-01-02)
+
+Yêu cầu làm tờ quảng cáo từng được viết như một bài báo. Tờ rơi, áp phích, thực đơn, bảng giá và thiệp mời nay là loại riêng ("khac"), không theo khuôn bài viết.
+
 ## 3. Đo
 
 Đo ngày 2026-12-29 trên máy này, CORE Qwen3.5-9B, từ bản sao cố định của mã, không giới hạn thời gian ở lượt so mức. Mỗi yêu cầu chạy một lần, người đọc chấm, nên đây là so sánh nhỏ, không phải tỷ lệ lỗi. "Bản cũ" là bản đang chạy (PR #387).

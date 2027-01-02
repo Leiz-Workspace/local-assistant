@@ -236,7 +236,7 @@ def test_template_a_and_b_shapes():
     assert text.startswith(
         f'{NOTICE_HEAD} tệp mới: `"a - bản sửa 7.docx"`, `"a - bản sửa 6.docx"`, '
         '`"a - bản sửa 5.docx"`, `"a - bản sửa 4.docx"` và 2 tệp khác '
-        "(tải ở thẻ code.run)."
+        "(tải ở thẻ của tệp)."
     )
     assert status_line(facts([])) == "> Lượt này không tạo tệp mới nào."
 

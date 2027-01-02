@@ -1455,6 +1455,9 @@ def clean_values(template, raw, source, given, today, request=None):
                 rows.append({"row": row["row"], **clean} if "row" in row else clean)
         if "open" in sheet["rows"] and not any(c.get("numbered") for c in columns):
             rows = without_echoes(rows)
+        if "open" in sheet["rows"]:
+            rows = without_sum_row(rows, columns)
+            without_results(rows, sheet)
         size = cleaner.held({"kind": "int"}, part.get("size"))
         if size and any(size == value for row in rows for value in row.values()):
             # "Uống 30 ngày" fills a cell; it is no list of 30 rows (measured 2026-12-29).
@@ -1473,6 +1476,65 @@ def clean_values(template, raw, source, given, today, request=None):
     values["left"] = without_place(values["left"], told, request)
     values["left"] = not_repeated(template, values)
     return values, cleaner.dropped
+
+
+_PRODUCT = re.compile(r"\{(\w+)\}\*\{(\w+)\}")
+
+
+def _numbers_of(row):
+    return {key: v for key, v in row.items() if type(v) in (int, float)}
+
+
+def without_sum_row(rows, columns):
+    """The rows without a last one that only adds up those above it and names nothing else.
+
+    A table copied from an answer brought its total along, which the sheet counted once more
+    (live 2027-01-02).
+    """
+    if len(rows) < 3:
+        return rows
+    *above, last = rows
+    named = ("text", "short", "choice", "date")
+    words = {c["key"] for c in columns if c.get("kind", "text") in named}
+    sums = _numbers_of(last)
+    names = [last[key] for key in words if last.get(key)]
+    if not all(is_total(name) for name in names) or not any(
+        row.get(key) for row in above for key in words
+    ):
+        return rows
+    fits = sums and all(
+        len(parts := [n[key] for n in map(_numbers_of, above) if key in n]) > 1
+        and abs(sum(parts) - value) < 1
+        for key, value in sums.items()
+    )
+    return above if fits else rows
+
+
+def without_results(rows, sheet):
+    """Empty the costs that repeat what a column of the sheet works out from two others.
+
+    The sales of each product stood under "Giá vốn", beside the count and the price they come
+    from: a loss of 245 billion (live 2027-01-02). In any other column the same amount may be
+    meant: "đã trả" of a bill that is paid.
+    """
+    costs = {
+        column["key"]
+        for column in sheet["columns"]
+        if re.search(r"\bgia von\b", fold(str(column.get("title") or "")))
+    }
+    pairs = [
+        found.groups()
+        for column in sheet["columns"]
+        if (found := _PRODUCT.fullmatch(str(column.get("formula") or "")))
+    ]
+    for row in rows:
+        held = _numbers_of(row)
+        for one, two in pairs:
+            if min(held.get(one, 0), held.get(two, 0)) <= 1:
+                continue
+            for key, value in held.items():
+                if key in costs - {one, two} and abs(value - held[one] * held[two]) < 1:
+                    row[key] = None
 
 
 def without_own_product(row, request):
@@ -1657,6 +1719,34 @@ def lost_names(template, values, source):
         ):
             lost.append(clause_.strip())
     return lost
+
+
+def cycled(template, values):
+    """Whether the rows of the months hold the same few rows over and over.
+
+    Three products, worked out in the turn before, became the sales of twelve months, each of
+    them four times (live 2027-01-02). One amount for every month is a fixed one. A week with
+    the same meeting every morning holds no amounts.
+    """
+    for sheet in template["sheets"]:
+        keys = [
+            column["key"]
+            for column in asked_columns(sheet)
+            if column.get("kind") in ("money", "number")
+        ]
+        rows = [
+            tuple(row.get(key) for key in keys)
+            for row in values["sheets"][sheet["id"]]["rows"]
+        ]
+        size = len(set(rows))
+        if (
+            sheet["rows"].get("fixed")
+            and 1 < size <= len(rows) // 2
+            and len(set(rows[:size])) == size
+            and all(row == rows[n % size] for n, row in enumerate(rows))
+        ):
+            return True
+    return False
 
 
 def one_sided(template, values):

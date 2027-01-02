@@ -60,8 +60,24 @@ async def planned(inference, text, entries=()):
     parsed = extractor.in_typed_words(
         extractor.parse_extract_output(raw, editable), text, told, gone, aliases
     )
+    doubtful = extractor.doubtful_deletes(parsed, aliases, told, gone, (text, ""))
+    confirmed = frozenset()
+    if doubtful:
+        raw, _ = await inference.plan(
+            extractor.build_confirm_messages(text, doubtful),
+            schema=extractor.build_confirm_schema(doubtful),
+            max_output_tokens=extractor.PARTS_OUTPUT_TOKENS,
+        )
+        confirmed = extractor.confirmed_deletes(raw, doubtful)
     return extractor.plan_operations(
-        parsed, aliases, entries, [], (text, ""), told=told, gone=gone
+        parsed,
+        aliases,
+        entries,
+        [],
+        (text, ""),
+        told=told,
+        gone=gone,
+        confirmed=confirmed,
     )
 
 

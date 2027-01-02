@@ -482,7 +482,7 @@ def edited():
     "text",
     [
         "Đã thêm dòng Bảo vệ.",
-        f'Đã thêm dòng Bảo vệ.\n\n> Tệp mới: `"{COPY}"` (tải ở thẻ code.run).',
+        f'Đã thêm dòng Bảo vệ.\n\n> Tệp mới: `"{COPY}"` (tải ở thẻ của tệp).',
         f"Đã thêm dòng Bảo vệ.\nTệp mới: {COPY}",
     ],
 )

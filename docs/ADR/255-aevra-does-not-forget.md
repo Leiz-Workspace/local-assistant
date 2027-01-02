@@ -97,3 +97,10 @@ Khi danh sách chỉ có **đúng một** tài khoản Tailscale, phiên mở t�
 | Chất lượng và thời gian của bản ghi ngắn | chưa đo |
 
 Đã thử gộp câu hỏi "có cần hội thoại cũ không" với câu hỏi "có cần tra cứu không" thành một (2026-12-31): kém hơn nên bỏ. Trên 40 tin nhắn mới, câu gộp tìm ra 7/10 và nhầm 3/30, hai câu riêng 8/10 và 1/30. App giữ hai câu và hỏi cùng lúc khi CORE có nhiều chỗ (ADR-258).
+
+### Câu đố và câu xin quên, 2027-01-02
+
+- **Dữ kiện của câu đố** ("Lan hơn Minh 4 tuổi") không còn được ghi nhớ: 4/14 câu trước khi sửa, 0/14 sau khi sửa.
+- **"Quên con chó đi"** nay xóa đúng mục "Nuôi một con chó tên Lu" dù hai câu không có chữ chung. Khi mục được chọn không chung chữ nào với tin nhắn, hoặc model chỉ chép lại mục đó, CORE phải xác nhận bằng một câu đóng (`build_confirm_messages`); không xác nhận thì không xóa, và phần còn lại của tin nhắn vẫn được lưu. Khi chỉ một phần của mục hết đúng ("không còn ở Nam Định"), mục được viết ngắn lại chứ không bị xóa. "Mình không ăn được hải sản nữa" đổi mục thành "Không ăn được hải sản", không xóa. Một tin nhắn xóa được tối đa tám mục, trước là hai.
+- Đo với UNRESTRICTED: 7/7 câu xin quên đúng (trước 2/7). Sáu câu dễ nhầm, mỗi câu ba lần, đều đúng: quên thứ chưa từng lưu, quên một thứ và giữ thứ khác, chuyển chỗ ở.
+- `memory_facts changes`: 12/12. `memory_facts facts`: ghi được 20/20, ghi sai 1/20 ("Hỏi thật."), bằng câu hỏi cũ với cùng model.
