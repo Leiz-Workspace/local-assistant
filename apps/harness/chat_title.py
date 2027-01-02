@@ -50,6 +50,12 @@ QUESTION_CHARS, ANSWER_CHARS, MAX_FILES = 1200, 600, 10
 SUBJECT = "request"
 KINDS = ("greeting", "thanks", "checking_for_reply", "asking_who_you_are", SUBJECT)
 NUMBER = re.compile(r"\d+(?:[.,/:-]\d+)*")
+# A calculation is its own name: asked to name one, the model guesses what its numbers are (phone
+# numbers, dates) and calls a message without a word English. An x alone multiplies or is unknown.
+LONE_X = re.compile(r"(?<![^\W\d_])[xX](?![^\W\d_])")
+SIGN = re.compile(r"[+*×÷·^√=<>]|\d\s*[-−–/:]\s*\d")
+# As many characters as the page shows of a question before it has a name (titles.js WORDS).
+CALCULATION_CHARS = 60
 # Asked about the user's words alone: an answer, a file or a parent in Vietnamese pulls the name of
 # an English conversation over when the model judges the language with them in sight.
 # Named one by one: given only "another", the model calls a French or Spanish message English.
@@ -183,6 +189,23 @@ def title_request(messages, branch_of=None, wording=OWN):
     return f"{question}\n\n{json.dumps(data, ensure_ascii=False)}"
 
 
+def calculation(messages):
+    """The calculation a conversation opens with, as typed, or None when its user wrote words.
+
+    A number alone is no calculation: it may pick from a list, and the answer tells what it is.
+    """
+    asked = [(text, files) for role, text, files in messages if role == "user"]
+    if not asked or any(files for _, files in asked):
+        return None
+    texts = [LONE_X.sub("*", text) for text, _ in asked]
+    if any(map(str.isalpha, "".join(texts))):
+        return None
+    if not (re.search(r"\d", texts[0]) and SIGN.search(texts[0])):
+        return None
+    line = next(line for line in asked[0][0].split("\n") if line.strip())
+    return line.strip()[:CALCULATION_CHARS]
+
+
 def read_title(raw, messages, branch_of=None):
     """The name in the model's answer, or None while the conversation has no subject yet.
 
@@ -224,8 +247,10 @@ class ChatTitles:
         self._waiting[owner] = self._waiting.get(owner, 0) + 1
         started = time.monotonic()
         try:
-            async with asyncio.timeout(self.wait_seconds):
-                title = await self._ask(messages, branch_of)
+            title = calculation(messages)
+            if title is None:
+                async with asyncio.timeout(self.wait_seconds):
+                    title = await self._ask(messages, branch_of)
         except TimeoutError:
             code, status = "inference_busy", 503
         except HarnessError as error:

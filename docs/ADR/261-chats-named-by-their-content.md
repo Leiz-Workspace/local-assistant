@@ -1,6 +1,6 @@
 # ADR-261: Model tự đặt tên hội thoại, nhánh nằm dưới hội thoại gốc
 
-- Trạng thái: chạy trên app chính từ 2027-01-02 03:44 (PR #419); đã đo trên core và unrestricted. Phần tên tiếng Anh (§4.1): chạy trên app chính từ 06:25 cùng ngày (PR #426). Phần §4.2: chạy từ 07:40 (PR #427). Phần §4.3: chạy từ 08:11 (PR #428). Phần §4.4: chạy từ 08:39 (PR #429). Từ §4.2 đến §4.4 chưa đo trên core
+- Trạng thái: chạy trên app chính từ 2027-01-02 03:44 (PR #419); đã đo trên core và unrestricted. Phần tên tiếng Anh (§4.1): chạy trên app chính từ 06:25 cùng ngày (PR #426). Phần §4.2: chạy từ 07:40 (PR #427). Phần §4.3: chạy từ 08:11 (PR #428). Phần §4.4: chạy từ 08:39 (PR #429). Phần §4.5: chưa nạp. Từ §4.2 đến §4.4 chưa đo trên core
 - Ngày: 2027-01-02
 - Liên quan: ADR-203, ADR-255, ADR-258, ADR-260; `docs/AEVRA_WEB_UI_SPEC.md`
 
@@ -120,8 +120,15 @@ Chiều tiếng Anh (24 câu của §4.3) đo lại vẫn 24/24. 60 hội thoạ
 
 Bảng trên chỉ tính thứ tiếng. Về nội dung, trong 16 câu mới có 3 tên chưa đạt: hỏi ai viết Romeo và Juliet mà ra "Tóm tắt Romeo và Juliet bằng tiếng Anh" (bản trước cũng sai như vậy), một câu gõ không dấu bị hiểu sai ở cả hai bản, và "Thời điểm đi Nhật và ngôn ngữ trả lời" (bản trước đúng). Trong nhánh, tên thường còn kéo theo "trả lời tiếng Anh".
 
+### 4.5 Phép tính không có chữ lấy luôn làm tên
+
+Trên app chính, "126481294792 + 714234710924 = ?" ra tên "Sum two phone numbers". Hỏi lại model unrestricted thì thấy hai lỗi: model đoán dãy số dài là số điện thoại, và coi câu không có chữ nào là tiếng Anh. Thêm lời dặn "không được đoán con số là gì" chỉ sửa được câu này; "0912345678 + 0987654321" vẫn thành số điện thoại, "20271231 - 20270102" vẫn thành ngày.
+
+Chủ dự án chọn lấy phép tính làm tên. Khi lời người dùng chỉ có số và dấu tính, không có chữ và không kèm tệp, app dùng nguyên văn dòng đầu (tối đa 60 ký tự) và không hỏi model. Chữ "x" đứng riêng được tính là dấu nhân hoặc ẩn số. Một con số đứng riêng ("2", "0912345678") vẫn để model đặt tên, vì đó có thể là lựa chọn trong một danh sách. Khi người dùng viết câu có chữ ở lượt sau, model đặt tên lại như thường; trong nhánh thì tên phép tính được giữ.
+
 ## 5. Giới hạn
 
+- Phép tính có kèm chữ vẫn do model đặt tên, nên vẫn có thể bị đoán sai: "126481294792 + 714234710924 bằng bao nhiêu" ra "Tính tổng hai số điện thoại".
 - Từ §4.2 đến §4.4 chưa đo trên core.
 - Câu tiếng Anh đôi khi vẫn ra tên tiếng Việt hoặc chưa ra tên trên core (2 trên 24 câu).
 - Hỏi bằng tiếng Anh về một tệp có tên tiếng Việt thì tên hội thoại có thể chép tên tệp thay vì nói nội dung tệp.
