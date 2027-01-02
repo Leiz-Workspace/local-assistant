@@ -21,6 +21,7 @@ from apps.harness.service import AdmissionBusy, AdmissionPreempted, HarnessError
 from src.application.services.harness_memory import MAX_ENTRIES, MAX_ENTRIES_BYTES
 from src.application.services.main_profiles import main_profile
 from src.application.services.memory_extractor import (
+    MAX_AGAIN,
     PARTS_OUTPUT_TOKENS,
     ExtractionFailure,
     aliases_for,
@@ -32,6 +33,7 @@ from src.application.services.memory_extractor import (
     build_wish_schema,
     event_ops,
     extract_entries,
+    for_this_answer,
     in_typed_words,
     is_duplicate,
     confirmed_deletes,
@@ -46,6 +48,7 @@ from src.application.services.memory_extractor import (
     worth_extracting,
 )
 from src.application.services.memory_groups import (
+    CUT,
     GROUP_OUTPUT_TOKENS,
     build_group_messages,
     build_group_schema,
@@ -67,7 +70,8 @@ from src.application.services.memory_summary import (
 )
 
 LOGGER = logging.getLogger(__name__)
-# For a short question beside the two of every job: what to forget, or whether a wish lasts.
+# For a short question beside the two of every job: what to forget, whether a wish lasts, or one
+# line once more.
 CONFIRM_SECONDS = 6
 QUEUE_SIZE = 32
 MAX_TRIES = 5
@@ -169,8 +173,8 @@ class MemoryJobs:
         store,
         *,
         quiet_seconds=1.0,
-        # One extraction asks up to five questions, one after the other.
-        call_seconds=40.0,
+        # One extraction asks up to five questions, one after the other, and some lines again.
+        call_seconds=40.0 + MAX_AGAIN * CONFIRM_SECONDS,
         summary_delay=30.0,
         summary_min_interval=120.0,
     ):
@@ -430,11 +434,22 @@ class MemoryJobs:
             return
 
         async def ask(messages, schema, tokens):
-            raw, _ = await self._background(
-                lambda: inference.plan(
-                    messages, schema=schema, max_output_tokens=tokens
+            try:
+                raw, _ = await self._background(
+                    lambda: inference.plan(
+                        messages, schema=schema, max_output_tokens=tokens
+                    )
                 )
-            )
+            except AdmissionPreempted:
+                raise
+            except Exception as error:
+                # What the other answers give, and the user's own words, still make a note.
+                LOGGER.warning(
+                    "memory_note_failed owner_id=%s type=%s",
+                    owner,
+                    type(error).__name__,
+                )
+                return None
             return raw
 
         for entry, old, others in self._unwritten(turn):
@@ -442,6 +457,9 @@ class MemoryJobs:
             message, beside, parts = note_source(
                 line, others, turn.user_text, job.groups
             )
+            if not parts and line.endswith(f"{CUT}”"):
+                # A quotation of several things has to be whole somewhere too.
+                parts = [part for group in job.groups for part in group]
             told = (line, message, turn.previous_user_text, old, beside)
             try:
                 note = await write_note(ask, entry["kind"], *told, groups=job.groups)
@@ -598,6 +616,9 @@ class MemoryJobs:
         if wishes and not turn.explicit:
             lasting = await self._lasting(inference, turn.user_text, wishes, parts)
             told = [part for part in told if part not in wishes or part in lasting]
+        elif wishes:
+            # Asked to remember something, a wish for this answer alone is still no memory.
+            told = [x for x in told if x not in wishes or not for_this_answer(x)]
         job.said = len(told)
         if not told and turn.explicit:
             told = parts
@@ -614,10 +635,25 @@ class MemoryJobs:
             job.output_tokens = report.get("output_tokens", -1)
             return raw
 
+        async def again(messages, schema, tokens):
+            try:
+                async with working(CONFIRM_SECONDS):
+                    return await ask(messages, schema, tokens)
+            except AdmissionPreempted:
+                raise
+            except Exception as error:
+                # The line is kept in the user's words, and the others as they are.
+                LOGGER.warning("memory_line_failed type=%s", type(error).__name__)
+                return None
+
         latest = turn.user_text
         parsed = await extract_entries(
-            ask, aliases, turn.previous_user_text, latest, job.groups
+            ask, aliases, turn.previous_user_text, latest, job.groups, again
         )
+        if parsed.get("kept"):
+            LOGGER.warning(
+                "memory_lines_kept owner_id=%s lines=%d", owner, parsed["kept"]
+            )
         parsed = in_typed_words(parsed, latest, told, gone, aliases, job.groups)
         doubtful = doubtful_deletes(
             parsed, aliases, told, gone, (turn.user_text, turn.previous_user_text)

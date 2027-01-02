@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections.abc import Sequence
 
 from src.application.services.assistant_prompt import (
@@ -18,7 +19,9 @@ from src.application.services.assistant_prompt import (
 )
 from src.application.services.memory_policy import (
     FUNCTION_WORDS,
+    MAX_NOTE_CHARS,
     match_key,
+    secret_reason,
     text_language,
 )
 from src.application.services.special_literals import neutralize
@@ -27,8 +30,13 @@ LATEST_CHARS = 4000
 # One memory for each group; a message that tells more things than this joins the last ones.
 MAX_GROUPS = 6
 GROUP_OUTPUT_TOKENS = 320
-# A line that quotes what was typed without accents holds every word of its parts already.
+# The share of the words of what was told that a saved entry has to hold to say the same.
+COVERED = 0.7
+# A line that quotes the user's own words: typed without accents, or never answered for by CORE.
+# It holds every word of its parts, unless it ends with CUT; the note then holds them.
 TYPED_LEAD = "Người dùng: “"
+TYPED_LEADS = (TYPED_LEAD, "The user: “")
+CUT = "…"
 GROUP_QUESTION = (
     "A user told their personal assistant about themselves, cut into numbered parts. The "
     "assistant keeps one memory for each thing. Say for each part which thing it is about.\n"
@@ -55,18 +63,34 @@ def _quoted(text: str) -> str:
     return neutralize(escape_data_tags(quote_host_markers(text)))[0]
 
 
+# "Nhỏ em tôi dị ứng:" is the user's sister and no "nhớ", so marks count where they are typed.
 _ORDER = re.compile(
-    r"^(?:hay |ban |ban hay |please )?(?:ghi nho|nho|luu|ghi|remember|note|save)\b"
+    r"^(?:(?:hãy|bạn|please) )*(?:ghi nhớ|nhớ|lưu|ghi|remember|note|save)\b"
 )
+_PLAIN_ORDER = re.compile(
+    r"^(?:(?:hay|ban|please) )*(?:ghi nho|nho(?! em\b| be\b)|luu|ghi|remember|note|save)\b"
+)
+# What may stand in an order beside it; with another word it tells something itself.
+_ORDER_WORDS = frozenset(
+    "giup cho ho dum gium minh toi em to tui anh chi nhe nha lai luu y vao bo nho rang la ve "
+    "dieu nay nhung may vai cac viec sau day thong tin this that these the following down "
+    "things facts about me my for to in memory please".split()
+)
+
+
+def _is_order(part: str) -> bool:
+    """Whether a part is only "Ghi nhớ giúp mình:", which leads to what follows it."""
+    if not part.rstrip().endswith(":"):
+        return False
+    typed = " ".join(re.findall(r"\w+", unicodedata.normalize("NFC", part).casefold()))
+    plain = match_key(part)
+    order = (_PLAIN_ORDER if typed == plain else _ORDER).match(typed)
+    return bool(order) and set(match_key(typed[order.end() :]).split()) <= _ORDER_WORDS
 
 
 def without_orders(told: Sequence[str]) -> list[str]:
     """The told parts without "Ghi nhớ giúp mình:", which only leads to what follows it."""
-    kept = [
-        part
-        for part in told
-        if not (part.rstrip().endswith(":") and _ORDER.match(match_key(part)))
-    ]
+    kept = [part for part in told if not _is_order(part)]
     return kept or list(told)
 
 
@@ -171,8 +195,11 @@ def note_source(
     return " ".join(message.split()), tuple(beside), list(groups[number])
 
 
-# What joins a part to the one before it says nothing in a quotation.
-_JOINING = re.compile(r"^(?:(?:và|mà|còn|nhưng|à|nên|and|but|also|so)\b\W*)+", re.I)
+# What joins a part to the one before it says nothing in a quotation. "So sánh giá", "còn nợ" and
+# "nên ăn nhạt" start with a word of their own, so those three only go before a comma.
+_JOINING = re.compile(
+    r"^(?:(?:(?:và|mà|nhưng|à|and|but|also)\b|(?:so|còn|nên)\s*,)\W*)+", re.I
+)
 
 
 def told_details(
@@ -202,20 +229,48 @@ def _numbers(words) -> set[str]:
     return {word for word in words if any(char.isdigit() for char in word)}
 
 
+def covers(text: str, parts: Sequence[str]) -> bool:
+    """Whether ``text`` says what the parts tell: most of their words, and every number."""
+    words, had = _words(" ".join(parts)), _words(text)
+    return len(words & had) >= COVERED * len(words) and not _numbers(words) - had
+
+
+def _quote(line: str, parts: Sequence[str], room: int) -> str:
+    """The parts in the user's words, in at most ``room`` characters."""
+    lead = "In the user's words" if text_language(line) == "en" else "Người dùng kể"
+    said = ", ".join(_JOINING.sub("", part.strip(" \t,;:.!?")) for part in parts)
+    said = " ".join(
+        "".join(c if unicodedata.category(c) != "Cc" else " " for c in said).split()
+    )
+    room -= len(lead) + len(": “”.")
+    if len(said) > room:
+        said = said[: room - len(CUT)].rsplit(" ", 1)[0] + CUT
+    return f"{lead}: “{said}”."
+
+
 def with_lost_parts(line: str, note: str, parts: Sequence[str]) -> str:
-    """The note, with the parts that neither it nor the line holds quoted before its labels."""
-    if line.startswith(TYPED_LEAD):
-        return note
-    had = _words(f"{line}\n{note}")
-    lost = []
-    for part in parts:
-        words = _words(part)
-        if len(words & had) * 2 < len(words) or _numbers(words) - had:
-            lost.append(_JOINING.sub("", part.strip(" \t,;:.!?")))
+    """The note, with the parts that neither it nor the line holds quoted before its labels.
+
+    Without room for both, the quotation stands in the place of what CORE wrote of them.
+    """
+    parts = [part for part in parts if secret_reason(part) is None]
+    if line.startswith(TYPED_LEADS):
+        whole = f" {match_key(line)} "
+        cut = line.endswith(f"{CUT}”")
+        lost = [x for x in parts if cut and f" {match_key(x)} " not in whole]
+    else:
+        had = _words(f"{line}\n{note}")
+        lost = []
+        for part in parts:
+            words = _words(part)
+            if len(words & had) * 2 < len(words) or _numbers(words) - had:
+                lost.append(part)
     if not lost:
         return note
-    lead = "In the user's words" if text_language(line) == "en" else "Người dùng kể"
-    quote = f"{lead}: “{', '.join(lost)}”."
     head, label, tail = re.match(r"(?s)(.*?)((?:^|(?<=\n))\*\*|$)(.*)", note).groups()
-    head = " ".join(x for x in (head.strip(), quote) if x)
-    return f"{head}\n\n{label}{tail}" if label else head
+    head, labels = head.strip(), f"\n\n{label}{tail}" if label else ""
+    quote = _quote(line, lost, MAX_NOTE_CHARS)
+    if len(head) + 1 + len(quote) + len(labels) > MAX_NOTE_CHARS:
+        head, quote = "", _quote(line, parts, MAX_NOTE_CHARS - len(labels))
+    whole = " ".join(x for x in (head, quote) if x) + labels
+    return whole if secret_reason(whole) is None else note

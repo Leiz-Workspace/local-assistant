@@ -1,6 +1,6 @@
 # ADR-262: Mỗi ghi nhớ có nội dung, trang Memory hai cột
 
-- Trạng thái: PR #433 đã merge (`cf845957`), chạy trên app chính từ 2027-01-02 13:03. Phần gom ý ở mục 6: PR #437 (`69984c6f`), chạy từ 20:20 cùng ngày. Mục 7 đã làm xong mã, chưa nạp
+- Trạng thái: PR #433 đã merge (`cf845957`), chạy trên app chính từ 2027-01-02 13:03. Phần gom ý ở mục 6: PR #437 (`69984c6f`), chạy từ 20:20 cùng ngày. Mục 7: PR #438 (`bb6a2c21`), chạy từ 21:34 cùng ngày. Mục 8 đã làm xong mã, chưa nạp
 - Ngày: 2027-01-02
 - Liên quan: ADR-207 (bộ nhớ), ADR-255 (không quên), ADR-258 (việc nền nhường người dùng), ADR-260 (hai model ngang quyền)
 
@@ -114,3 +114,40 @@ Chỉ dặn model "đừng nhắc chuyện không liên quan" thì không đủ:
 **Thời gian:** câu hỏi chọn ghi nhớ mất khoảng 0,7 đến 1,2 giây, hỏi cùng lúc với câu hỏi về hội thoại cũ. Người chưa có ghi nhớ nào, hoặc chỉ có sở thích, không mất thêm gì.
 
 **Còn lại:** nhờ món cho mẹ thì câu trả lời hay gán dị ứng của người dùng cho mẹ ("mẹ bị dị ứng đậu phộng"). Bốn lượt đo 6 câu chỉ đạt 4 trên 24. Ghi rõ dòng đó là của người dùng, không phải của mẹ, đạt nhiều nhất 9 trên 12. Bỏ hẳn dòng đó thì đạt 11 trên 12, nhưng người dùng có thể ăn cùng mẹ, nên việc bỏ một cảnh báo dị ứng cần chủ dự án quyết định. Lỗi này có từ trước mục 7.
+
+## 8. Model trả lời sai cũng không làm mất ý
+
+Rà lại mã của mục 6 thấy tám lỗi. Phần lớn có chung một nguyên nhân: app tin câu trả lời của model, và khi câu đó sai hoặc hỏng thì bỏ luôn lời người dùng.
+
+| # | Lỗi | Nay |
+|---|---|---|
+| 1 | Model ghi "đã lưu rồi" hoặc "nằm trong phần sửa" cho một dòng chưa có ở đâu cả, dòng đó mất mà không có cảnh báo | App tự so với các ghi nhớ đang có (từ 70% số từ và đủ mọi con số). Không khớp thì vẫn lưu, và ghi log `memory_lines_kept` |
+| 2 | Hỏi lại một dòng mà hỏng thì mất ghi nhớ của cả tin nhắn | Chỉ dòng đó được giữ bằng nguyên lời người dùng; các dòng khác lưu như thường |
+| 3 | "Từ giờ gọi mình là Bống, trả lời câu này bằng tiếng Anh" nhớ lâu dài cả hai | Lời dặn có "câu này", "lần này" không bao giờ thành ghi nhớ, trừ khi có "trở đi" hoặc "đừng bao giờ" |
+| 4 | Tin nhắn dài gõ không dấu bị cắt ở 280 ký tự; một câu dài không có dấu phẩy bị cắt ở 300 | Dòng ghi nhớ kết thúc bằng "…", phần còn lại nằm trong ghi chú. Câu dài được chia thành nhiều mẩu |
+| 5 | Phần trích lời mất chữ đầu: "so sánh giá" thành "sánh giá", "còn nợ" thành "nợ" | "so", "còn", "nên" chỉ bị bỏ khi có dấu phẩy theo sau |
+| 6 | Ghi chú hỏng hoặc quá 2.000 ký tự thì mất cả phần trích lời | Phần trích lời vẫn được lưu. Thiếu chỗ thì nó thay phần chi tiết do model viết |
+| 7 | "Nhỏ em tôi dị ứng:" bị hiểu là "nhớ" | So theo dấu. Chỉ bỏ khi câu đó không kể gì ngoài lời nhờ |
+| 8 | Giới hạn 40 giây không tính các lần hỏi lại | Hỏi lại tối đa 3 dòng, mỗi dòng tối đa 6 giây; giới hạn là 58 giây |
+
+Sửa thêm hai lỗi cùng loại: "Em gái ốm" trong ghi chú bị bỏ chữ "Em", và một đoạn trích có mật khẩu làm mất cả ghi chú (nay chỉ bỏ đoạn đó).
+
+**Đo** trên unrestricted, `benchmarks/memory_facts`. Không bộ nào dưới mức đạt:
+
+| Bộ câu | Trước | Sau |
+|---|---|---|
+| `facts`: lưu / lưu nhầm | 20/20, 1/20 | 20/20, 1/20 |
+| `tuned`: lưu / lưu nhầm | 39/40, 0/40 | 39/40, 0/40 |
+| `wishes`: lưu / lưu nhầm | 18/18, 1/30 | 18/18, 1/30 |
+| `changes` | 12/12 | 12/12 |
+| `many` | 19/20 | 18/20 |
+| `many_tuned` | 16/18 | 16/18 |
+| `notes` | 27/30 | 27/30 |
+
+Các bộ này hiếm khi gặp câu trả lời hỏng, nên số đo chỉ cho thấy phần cũ không kém đi (`many` từng dao động 18 và 19 với cùng một bản). Tám lỗi được kiểm bằng test: 29 trong số test mới trượt trên mã cũ và đều đạt trên mã mới.
+
+**Còn lại:**
+
+- "Từ giờ gọi mình là Bống, trả lời câu này bằng tiếng Anh" ra ghi nhớ viết bằng tiếng Anh ("Name is Bống."). Nội dung đúng.
+- Model đôi khi gom hai chuyện vào một dòng (em gái dị ứng và khoản nợ), không mất ý nào.
+- Một mẩu mà câu hỏi đầu tiên (ADR-255) coi là lời nhờ thì vẫn không được lưu. Hai câu `many` chưa đạt là loại này.

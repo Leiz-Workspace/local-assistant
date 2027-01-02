@@ -17,7 +17,7 @@ from src.application.services.assistant_prompt import (
     escape_data_tags,
     quote_host_markers,
 )
-from src.application.services.memory_groups import TYPED_LEAD, told_details
+from src.application.services.memory_groups import TYPED_LEADS, told_details
 from src.application.services.memory_policy import (
     MemoryError,
     match_key,
@@ -311,7 +311,9 @@ def _field(value: str, known: str, said: str) -> str:
 
 # What CORE may put before a field: a label (the host writes its own), "because", or "I".
 _LEAD = re.compile(
-    r"^\W*(?:(?:vì sao|cách áp dụng|why|how to apply)\s*:\W*)?(?:(?:bởi vì|bởi|vì|because)\s+)?(?:(?:mình|tôi|em)\s+)?",
+    r"^\W*(?:(?:vì sao|cách áp dụng|why|how to apply)\s*:\W*)?(?:(?:bởi vì|bởi|vì|because)\s+)?"
+    # "Em gái ốm." is about a sister.
+    r"(?:(?:mình|tôi|em(?! (?:gái|trai|bé|họ|rể|dâu|út|chồng|vợ)\b))\s+)?",
     re.I,
 )
 
@@ -392,11 +394,13 @@ async def write_note(
 ) -> str:
     """Ask CORE for the note behind ``line``; ``ask(messages, schema, max_tokens)`` is one call.
 
+    A call may give None for an answer that did not come; the rest of the note is still kept.
+
     A line that quotes the user's own words, typed without accents, has none: it holds all of
     them, and CORE misreads them. "toi co 3 sao ruong" became three restaurants (2027-01-02).
     ``groups`` are the parts in which the message tells something (``memory_groups``).
     """
-    if line.startswith(TYPED_LEAD):
+    if line.startswith(TYPED_LEADS):
         return ""
     told = (line, latest, previous, without_use(old))
     raw = await ask(build_note_messages(*told, others), NOTE_SCHEMA, MAX_OUTPUT_TOKENS)

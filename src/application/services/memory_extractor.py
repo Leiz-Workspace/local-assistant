@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import textwrap
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 
@@ -24,8 +25,10 @@ from src.application.services.assistant_prompt import (
     quote_host_markers,
 )
 from src.application.services.memory_groups import (
+    CUT,
     MAX_GROUPS,
-    TYPED_LEAD,
+    TYPED_LEADS,
+    covers,
     group_of,
 )
 from src.application.services.memory_policy import (
@@ -47,6 +50,7 @@ from src.application.services.memory_policy import (
     removal_report,
     secret_reason,
     similarity,
+    text_language,
 )
 from src.application.services.special_literals import neutralize
 from src.application.services.unaccented_request import is_unaccented
@@ -63,6 +67,8 @@ MAX_DELETE = 8
 MIN_TEXT, MAX_TEXT = 3, 300
 # What becomes of one of several lines told: an entry, or one that is in the lists already.
 LINE_STATES = ("new", "in_update", "saved_already")
+# How many lines are asked for once more; those after them are kept in the user's words.
+MAX_AGAIN = 3
 MAX_OUTPUT_TOKENS = 512
 MAX_PARTS, PART_CHARS = 10, 300
 PARTS_OUTPUT_TOKENS = 160
@@ -321,7 +327,8 @@ def message_parts(text: str) -> list[str]:
         if parts and len(parts[-1].split()) < 2:
             parts[-1] = f"{parts[-1]} {piece}"
         elif piece.strip():
-            parts.append(piece.strip())
+            # Typed without a comma, one statement may be longer than a part.
+            parts += textwrap.wrap(piece, PART_CHARS, break_on_hyphens=False)
     half = MAX_PARTS // 2
     parts = _joined(parts) or parts[:half] + parts[-half:]
     return [part[:PART_CHARS] for part in parts]
@@ -440,10 +447,32 @@ _FROM_NOW_ON = re.compile(
 )
 
 
+# "Trả lời câu này bằng tiếng Anh" holds for one answer, whatever stands before it.
+_THIS_ONE = re.compile(
+    r"\b(?:(?:câu|lần|bài|đoạn|tin|phần)(?: trả lời)? này"
+    r"|(?:cau|lan|bai|doan|tin|phan)(?: tra loi)? nay"
+    r"|this (?:one|time|answer|reply|message|question)|just (?:this )?once)\b",
+    re.I,
+)
+_ONWARDS = re.compile(
+    r"\b(?:trở đi|tro di|trở về sau|bao giờ|bao gio|luôn luôn|luon luon|onwards?"
+    r"|from (?:now|this)|always|never|every)\b",
+    re.I,
+)
+
+
+def for_this_answer(part: str) -> bool:
+    """Whether a wish names the one answer it is for."""
+    return bool(_THIS_ONE.search(part)) and not (
+        _ONWARDS.search(part) or _FROM_NOW_ON.match(part)
+    )
+
+
 def lasting_wishes(raw, wishes: Sequence[str], parts: Sequence[str] = ()) -> list[str]:
     """The wishes that hold for later answers; none for an answer that cannot be read.
 
-    A wish right behind one that opens with "from now on" in ``parts`` holds as that one does.
+    A wish right behind one that opens with "from now on" in ``parts`` holds as that one does,
+    unless it says itself that it is for this answer.
     """
     try:
         answer = json.loads(raw) if isinstance(raw, (str, bytes)) else None
@@ -455,11 +484,13 @@ def lasting_wishes(raw, wishes: Sequence[str], parts: Sequence[str] = ()) -> lis
     lasting = [
         part
         for row, part in rows
-        if isinstance(row, dict) and row.get("holds") == "always"
+        if isinstance(row, dict)
+        and row.get("holds") == "always"
+        and not for_this_answer(part)
     ]
     opened = False
     for part in parts:
-        if part not in wishes:
+        if part not in wishes or for_this_answer(part):
             opened = False
         elif part in lasting:
             opened = opened or bool(_FROM_NOW_ON.match(part))
@@ -583,33 +614,75 @@ def _places(add: Mapping) -> list[dict | None]:
     ]
 
 
-async def extract_entries(ask, aliases, previous: str, latest: str, groups) -> dict:
+def _stands(row: Mapping, group: Sequence[str], updates, aliases) -> bool:
+    """Whether a line CORE gave no new entry for is in the lists, as its ``state`` says.
+
+    CORE also says so of a line that no list holds, which then was lost without a trace.
+    """
+    if row["state"] == "in_update":
+        said = frozenset().union(*map(grounding_keys, group))
+        return any(grounding_keys(str(item["text"])) & said for item in updates)
+    return any(
+        covers(f"{entry['text']}\n{entry.get('body') or ''}", group)
+        for entry in aliases.values()
+    )
+
+
+async def extract_entries(
+    ask, aliases, previous: str, latest: str, groups, again=None
+) -> dict:
     """The validated answer with an entry for each of ``groups``.
 
     ``ask(messages, schema, max_tokens)`` is one CORE call. An entry that is about another line
-    than its own ("Teaches chemistry." in the place of the allergy) is asked for once more alone.
+    than its own ("Teaches chemistry." in the place of the allergy) is asked for once more alone,
+    with ``again``, which may give None. A line without an answer of its own is kept in the
+    user's words: what the other lines tell is never lost with it. ``kept`` counts the lines
+    that CORE's answer would have lost.
     """
     editable = editable_aliases(aliases)
 
-    async def answer(wanted):
-        return await ask(
+    async def answer(call, wanted):
+        return await call(
             build_extract_messages(aliases, previous, latest, wanted),
             build_extract_schema(editable, wanted),
             MAX_OUTPUT_TOKENS,
         )
 
-    raw = await answer(groups)
+    raw = await answer(ask, groups)
     parsed = parse_extract_output(raw, editable)
     places = json.loads(raw)["add"]
-    if len(groups) < 2 or not isinstance(places, dict):
+    if not isinstance(places, dict):
         return parsed
-    add = []
-    for number, entry in enumerate(_places(places)[: len(groups)]):
-        if entry and group_of(entry["text"], groups) not in (number, None):
-            alone = parse_extract_output(await answer([groups[number]]), editable)
-            entry = next(iter(alone["add"]), None)
-        add += [entry] if entry else []
-    return {**parsed, "add": add}
+    add, update, asked, kept = [], list(parsed["update"]), 0, 0
+    rows = [places[line] for line in sorted(places, key=str)]
+    for number, (row, group) in enumerate(zip(rows, groups)):
+        if row["state"] != "new" and _stands(row, group, update, aliases):
+            continue
+        kept += row["state"] != "new"
+        entry = {"kind": row.get("kind"), "text": row.get("text")}
+        fits = entry["kind"] in KINDS and _text_item(entry["text"])
+        if fits and group_of(entry["text"], groups) in (number, None):
+            add.append(entry)
+            continue
+        alone = None
+        if asked < MAX_AGAIN:
+            asked += 1
+            try:
+                alone = parse_extract_output(
+                    await answer(again or ask, [group]), editable
+                )
+            except ExtractionFailure:
+                pass
+        if alone and alone["add"]:
+            add.append(alone["add"][0])
+        elif alone and alone["update"] and len(update) < MAX_UPDATE:
+            taken = {item["id"] for item in update}
+            update += [x for x in alone["update"][:1] if x["id"] not in taken]
+        elif not _stands({"state": "saved_already"}, group, (), aliases):
+            text = _typed_entry(group)
+            add.append({"kind": kind_hint(text), "text": text})
+            kept += row["state"] == "new"
+    return {**parsed, "add": add, "update": update, "kept": kept}
 
 
 def parse_extract_output(raw, editable: Sequence[str]) -> dict:
@@ -662,11 +735,16 @@ def _words(text: str) -> frozenset[str]:
 
 
 def _typed(parts: Sequence[str]) -> str:
-    return ", ".join(part.strip(" ,;:.!?") for part in parts)[: MAX_TEXT - 20]
+    """The parts as they were typed; what an entry has no room for stands in its note."""
+    text, room = ", ".join(part.strip(" ,;:.!?") for part in parts), MAX_TEXT - 20
+    return text if len(text) <= room else text[:room].rsplit(" ", 1)[0] + CUT
 
 
 def _typed_entry(parts: Sequence[str]) -> str:
-    return f"{TYPED_LEAD}{_typed(parts)}”"
+    # "minh dang xay nha o Long An, 2 tang" passes for English by its words alone.
+    said = " ".join(parts)
+    english = text_language(said) == "en" and bool(_ENGLISH.search(said))
+    return f"{TYPED_LEADS[english]}{_typed(parts)}”"
 
 
 def in_typed_words(
