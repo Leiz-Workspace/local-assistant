@@ -1317,6 +1317,12 @@ def readable_title(title, *wordings):
         if len(shared) < 2 and "_" not in title and not nameless:
             # "Chào bạn, mình cần theo dõi công nợ" starts with a greeting.
             continue
+        if re.match(
+            r"(?:(?:bảng|tệp|file|trang)(?: tính| excel)? )?(?:với|gồm|bao gồm|có)\b",
+            line.lower(),
+        ):
+            # "Tạo tệp Excel với các trang tính sau: …" names no subject (live 2027-01-02).
+            continue
         if 2 <= len(line.split()) and len(line) <= TITLE_CHARS and not line.isascii():
             return _started(line)
     return title.replace("_", " ")

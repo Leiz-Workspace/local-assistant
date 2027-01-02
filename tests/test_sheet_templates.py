@@ -1344,13 +1344,14 @@ def guests(event="Đám cưới"):
 
 
 def chart(kind="column", **more):
-    """The answer about a chart of the guests."""
-    return dict(
+    """The answer about a chart of the guests; no kind, no chart."""
+    one = dict(
         type=kind,
         names="Khách mời › Họ và tên",
         values=["Khách mời › Số người đi"],
         **more,
     )
+    return dict(wanted=bool(kind), charts=[one] if kind else [])
 
 
 def test_a_chart_the_user_asks_for_is_drawn_from_the_cells(monkeypatch):
@@ -1368,15 +1369,22 @@ def test_a_chart_the_user_asks_for_is_drawn_from_the_cells(monkeypatch):
 def test_a_chart_that_can_not_be_drawn_leaves_the_template(monkeypatch):
     """The ordinary plan can still draw it."""
     lacks = fit("biểu đồ cột")
-    answers = {"template": "khach-moi"}, lacks, guests(), TimeoutError()
+    answers = {"template": "khach-moi"}, lacks, guests(), dict(wanted=True, charts=[])
     built, _ = ask(monkeypatch, GUESTS + ", vẽ biểu đồ cột", *answers)
     assert built is None
+
+
+def test_a_template_stays_when_only_the_question_of_its_chart_fails(monkeypatch):
+    lacks = fit("biểu đồ cột")
+    answers = {"template": "khach-moi"}, lacks, guests(), TimeoutError()
+    built, _ = ask(monkeypatch, GUESTS + ", vẽ biểu đồ cột", *answers)
+    assert sheet_charts.NO_ANSWER in built[1]["told"]["text"]
 
 
 def test_no_chart_is_drawn_when_the_user_wants_none(monkeypatch):
     """ "Không cần biểu đồ" names a chart too."""
     lacks = fit()
-    answers = {"template": "khach-moi"}, lacks, guests(), chart("none")
+    answers = {"template": "khach-moi"}, lacks, guests(), chart(None)
     built, _ = ask(monkeypatch, GUESTS + ", không cần biểu đồ", *answers)
     assert built[0]["sheets"][0]["charts"] == []
 
@@ -1395,11 +1403,196 @@ def test_a_chart_shows_one_part_and_only_filled_columns():
         values=["Ngân sách › Dự định"],
         part="Ngân sách › Chi tiêu",
     )
-    values["charts"] = sheet_charts.specs(template, held, answer)
+    answer = dict(wanted=True, charts=[answer])
+    values["charts"], _ = sheet_charts.specs(template, held, answer)
     (sheet,) = sheet_templates.workbook(template, values)["sheets"]
     first, last = re.findall(r"\d+", sheet["charts"][0]["data"])
     names = [sheet["rows"][n - 1][0]["value"] for n in range(int(first), int(last) + 1)]
     assert names[0] == "Tiền nhà, trả góp" and names[-1] == "Chi khác"
+
+
+def startup():
+    """The plan of a café: what it costs to open, and every month."""
+    template = sheet_templates.library()["ke-hoach-kinh-doanh"]
+    costs = [("Mặt bằng", 10), ("Lương", 15), ("Điện nước", 3)]
+    goods = [("Bàn ghế", 20), ("Máy pha", 35), ("Biển hiệu", 6)]
+    sheets = dict(
+        von=dict(inputs={}, rows=[dict(ten=n, gia=a) for n, a in goods], size=3),
+        cp=dict(inputs={}, rows=[dict(ten=n, tien=a) for n, a in costs], size=3),
+    )
+    return template, dict(sheets=sheets)
+
+
+def test_each_part_gets_its_own_chart_and_no_total():
+    """Live 2027-01-02: one chart for two parts, its range over the row “Tổng cộng”."""
+    template, values = startup()
+    held = sheet_charts.choices(template, values)
+    # A part of the third sheet says nothing about the rows of the others.
+    part = next(iter(held["parts"]))
+    names = "Chi phí tháng › Khoản chi hằng tháng"
+    wanted = ["Vốn ban đầu › Thành tiền", "Chi phí tháng › Số tiền"]
+    # The name taken from the other table is set right.
+    charts = [dict(type="column", names=names, values=[v], part=part) for v in wanted]
+    answer = dict(wanted=True, charts=charts)
+    values["charts"], _ = sheet_charts.specs(template, held, answer)
+    first, second, _ = sheet_templates.workbook(template, values)["sheets"]
+    assert [c["data"] for c in first["charts"]] == ["E3:E6"]
+    assert [c["data"] for c in second["charts"]] == ["C3:C6"]
+
+
+def test_a_result_of_results_can_be_drawn():
+    """“Tồn cuối kỳ” comes from “Nhập” and “Xuất”, which are formulas themselves."""
+    template = sheet_templates.library()["nhap-xuat-ton"]
+    goods = dict(ton=[dict(ten="Gạo")], nhap=[dict(ten="Gạo", sl=5)])
+    goods["xuat"] = [dict(ten="Gạo", sl=2)]
+    sheets = {key: dict(inputs={}, rows=rows) for key, rows in goods.items()}
+    held = sheet_charts.choices(template, dict(sheets=sheets))
+    assert "Tồn kho › Tồn cuối kỳ" in held["values"]
+    assert not any("Giá trị tồn" in label for label in held["values"])
+
+
+def two_ways(**more):
+    template = sheet_templates.library()["tong-hop-hai-chieu"]
+    rows = [dict(nhom="Lớp A", sl=25, **more), dict(nhom="Lớp B", sl=30, **more)]
+    groups = [dict(nhom="Lớp A"), dict(nhom="Lớp B")]
+    sheets = {s["id"]: dict(inputs={}, rows=[]) for s in template["sheets"]}
+    sheets["d"]["rows"], sheets["th"]["rows"] = rows, groups
+    return template, dict(sheets=sheets)
+
+
+def test_months_nobody_gave_are_no_figures_of_a_chart():
+    """Live 2027-01-02: the bars of "Theo nhóm và tháng" were all 0 for a count alone."""
+    template, values = two_ways()
+    shown, figures = sheet_charts.filled(template, values)
+    assert figures and [c["key"] for c in shown["th"]] == ["stt", "nhom"]
+    assert sheet_templates.one_list(template, values)
+    assert not sheet_templates.one_list(*two_ways(mon="Toán"))
+    cross = template["pivot"]["period"]["month"]
+    assert sheet_templates.one_list(*two_ways(**{cross: 1}), "tiền từng phòng")
+    assert not sheet_templates.one_list(
+        *two_ways(**{cross: 1}), "tiền tháng 1 từng phòng"
+    )
+
+
+def test_marks_the_table_can_not_average_leave_the_template():
+    """Live 2027-01-02: two subjects stood as two tests, the average waited for the exams."""
+    template = sheet_templates.library()["bang-diem-mon"]
+    (sheet,) = template["sheets"]
+    marks = [dict(ten="An", x1=8, x2=7), dict(ten="Bình", x1=6, x2=9)]
+    values = dict(sheets={sheet["id"]: dict(inputs={}, rows=marks)})
+    assert sheet_templates.idle(template, values, "có điểm trung bình", None)
+    names = dict(sheets={sheet["id"]: dict(inputs={}, rows=[dict(ten="An")])})
+    assert not sheet_templates.idle(template, names, "có điểm trung bình", None)
+    marks[0] |= dict(gk=8, ck=9)
+    assert not sheet_templates.idle(template, values, "có điểm trung bình", None)
+
+
+@pytest.mark.parametrize(
+    ("name", "rows", "request_"),
+    [
+        ("di-cho", [dict(ten="Gạo", sl=2)], "đi chợ: 2 gạo, tính thành tiền"),
+        ("lich-truc", [dict(ten="An")], "lịch trực của An, có thứ"),
+    ],
+)
+def test_a_table_that_waits_for_a_price_stays(name, rows, request_):
+    template = sheet_templates.library()[name]
+    sheets = {s["id"]: dict(inputs={}, rows=rows) for s in template["sheets"]}
+    assert not sheet_templates.idle(template, dict(sheets=sheets), request_, None)
+
+
+def test_quarters_go_into_no_table_of_months():
+    template = sheet_templates.library()["doanh-thu-thang"]
+    for request, other in (
+        ("doanh thu quý 1 là 420, quý 2 là 515", True),
+        ("doanh thu từng tháng của quý 1 và quý 2", False),
+        ("kế hoạch quý I", False),
+    ):
+        assert sheet_templates.in_other_periods(template, request) is other
+
+
+def test_the_one_chart_of_twelve_months_is_the_chart_asked_for():
+    """Live 2027-01-02: the same bars were drawn twice."""
+    template = sheet_templates.library()["doanh-thu-thang"]
+    (sheet,) = template["sheets"]
+    rows = [dict(row=r["id"], dt=5) for r in sheet["rows"]["fixed"][:3]]
+    held = sheet_charts.choices(
+        template, dict(sheets={sheet["id"]: dict(inputs={}, rows=rows)})
+    )
+    label = next(v for v in held["values"] if v.endswith("Doanh thu"))
+    one = dict(type="line", names=[*held["names"]][0], values=[label])
+    drawn, _ = sheet_charts.specs(template, held, dict(charts=[one]))
+    shown, added, asked, others = sheet_charts.without_own(template, drawn)
+    assert not added and not others and [c["type"] for c in asked] == ["line"]
+
+
+def sales(monkeypatch, request, *answers):
+    """The template with a chart of the income of each product, asked for a chart."""
+    template = sheet_templates.library()["doanh-thu-san-pham"]
+    (sheet,) = template["sheets"]
+    rows = [
+        dict(ten=name, sl=count, gia=5) for name, count in (("Sơn", 2), ("Gạch", 3))
+    ]
+    values = dict(sheets={sheet["id"]: dict(inputs={}, rows=rows)})
+    asked, left = [], list(answers)
+
+    async def answer(_, question, schema, now):
+        asked.append((question, schema))
+        if isinstance(left[0], Exception):
+            raise left.pop(0)
+        return left.pop(0)
+
+    monkeypatch.setattr(sheet_files, "asked", answer)
+    template, added, about = asyncio.run(
+        sheet_files.charted(None, template, values, request, None)
+    )
+    own = [chart for sheet in template["sheets"] for chart in sheet["charts"]]
+    return own, added, about, asked
+
+
+def sold(kind, title):
+    template = sheet_templates.library()["doanh-thu-san-pham"]
+    (sheet,) = template["sheets"]
+    column = next(c for c in sheet["columns"] if c["title"].startswith(title))
+    one = dict(type=kind, names="", values=[f"{sheet['name']} › {column['title']}"])
+    return dict(wanted=True, charts=[one])
+
+
+def test_the_chart_of_a_template_is_in_the_kind_asked_for(monkeypatch):
+    own, added, about, asked = sales(
+        monkeypatch, "có biểu đồ cột", sold("column", "Doanh thu")
+    )
+    assert [chart["type"] for chart in own] == ["column"] and not added
+    assert about["asked"] == own and not about["others"] and not about["missing"]
+
+
+def test_a_chart_of_another_column_is_added_and_told_apart(monkeypatch):
+    """The chart of the income was told as the one of the counts that was asked for."""
+    own, added, about, _ = sales(
+        monkeypatch, "có biểu đồ cột số lượng", sold("column", "Số lượng")
+    )
+    ((chart,),) = added.values()
+    assert about["asked"] == [chart] and about["others"] == own and len(own) == 1
+
+
+def test_the_chart_of_a_template_goes_when_the_user_wants_none(monkeypatch):
+    request = "không cần biểu đồ cột đâu"
+    own, added, about, _ = sales(monkeypatch, request, dict(wanted=False, charts=[]))
+    assert not own and not added and not about
+
+
+def test_ten_reams_are_counted_and_a_pack_keeps_its_name():
+    """Ten reams at 70.000 came to 70.000 (live 2027-01-02)."""
+    (sheet,) = sheet_templates.library()["di-cho"]["sheets"]
+    request = "giấy A4 10 ram giá 70.000, sữa thùng 48 hộp giá 350.000"
+    ream = dict(ten="Giấy A4 10 ram", sl=1, dvt="ram", gia=70000)
+    pack = dict(ten="Sữa thùng 48 hộp", sl=1, dvt="thùng", gia=350000)
+    sheet_templates.count_from_name(sheet, ream, request)
+    sheet_templates.count_from_name(sheet, pack, request)
+    assert (ream["ten"], ream["sl"]) == ("Giấy A4", 10)
+    assert (pack["ten"], pack["sl"]) == ("Sữa thùng 48 hộp", 1)
+    rice = dict(ten="Gạo ST25 10 kg", sl=1, dvt="kg", gia=250000)
+    sheet_templates.count_from_name(sheet, rice, "gạo ST25 10 kg giá 250.000")
+    assert (rice["ten"], rice["sl"]) == ("Gạo ST25 10 kg", 1)
 
 
 def test_every_template_with_figures_can_have_a_chart():
@@ -1413,7 +1606,8 @@ def test_every_template_with_figures_can_have_a_chart():
         names = next((k for k, v in held["names"].items() if v[0] == home), None)
         part = next((k for k, v in held["parts"].items() if v[0] == home), None)
         answer = dict(type="column", names=names, values=[label], part=part)
-        charts = sheet_charts.specs(template, held, answer)
+        answer = dict(wanted=True, charts=[answer])
+        charts, _ = sheet_charts.specs(template, held, answer)
         if held["values"][label] != held["names"][names]:
             assert charts, template["id"]
         built(template, {"charts": charts})
@@ -1995,6 +2189,12 @@ def test_the_sales_of_a_product_are_not_its_cost():
     for label, left in (("Tổng cộng", 2), ("TỔNG", 2), ("Tổng hợp", 3)):
         named = [*rows[:2], {**rows[2], "ten": label}]
         assert len(sheet_templates.without_sum_row(named, columns)) == left
+    # The sales of all stood under the price of one (live 2027-01-02).
+    total = dict(ten="Tổng", sl=2059, gia=240721541.5)
+    assert sheet_templates.without_sum_row([*rows[:2], total], columns) == rows[:2]
+    copied = [dict(ten=n, sl=2, gia=p, von=p) for n, p in (("A", 500), ("B", 700))]
+    sheet_templates.without_results(copied, sheet)
+    assert [row["von"] for row in copied] == [None, None]
     sheet_templates.without_results(kept, sheet)
     assert [row["von"] for row in kept] == [None, 60000]
     # A kind chosen from a list is a name too.
@@ -2086,3 +2286,201 @@ def test_a_table_without_the_amounts_of_the_reply_is_refused(rows, left_out):
     today = date(2027, 1, 2)
     assert sheet_files.reply_left_out(template, values, SALES, today) is left_out
     assert not sheet_files.reply_left_out(template, values, "", today)
+
+
+def test_the_answer_does_not_send_the_user_to_make_the_file():
+    told = "Bạn cần tự tạo một tệp Excel mới với 3 dòng. Tổng là 1.650.000 đồng."
+    assert sheet_files.to_the_point(told) == "Tổng là 1.650.000 đồng."
+
+
+def test_a_result_is_no_row_of_a_diary():
+    columns = [
+        dict(key="ten", title="Việc"),
+        dict(key="chi", title="Chi", kind="money"),
+    ]
+    template = dict(sheets=[dict(id="d", columns=columns)])
+
+    def held(**row):
+        return dict(
+            sheets=dict(d=dict(inputs={}, rows=[dict(ten="Bán gà", sl=500), row]))
+        )
+
+    assert sheet_templates.result_rows(template, held(ten="Lợi nhuận"))
+    assert sheet_templates.result_rows(template, held(ten="Tổng chi phí", sl=5))
+    assert not sheet_templates.result_rows(template, held(ten="Tổng duyệt"))
+    assert not sheet_templates.result_rows(template, held(ten="Tổng công ty Điện lực"))
+
+
+def test_days_do_not_stand_under_hours():
+    template = sheet_templates.library()["bang-luong-theo-gio"]
+    (sheet,) = template["sheets"]
+    hours = next(c["key"] for c in sheet["columns"] if c["title"] == "Số giờ thường")
+    values = dict(sheets={sheet["id"]: dict(inputs={}, rows=[{hours: 26}])})
+    for request, other in (
+        ("Hoa lương ngày 300 nghìn làm 26 ngày", True),
+        ("Hoa làm 26 giờ trong 5 ngày", False),
+        ("thêm cột ngày cho bảng trên", False),
+    ):
+        assert sheet_templates.in_hours(template, values, request) is other
+
+
+def test_a_pie_of_one_column_leaves_the_chart_of_two():
+    own = dict(type="column", title="Cả hai", names="ten", values=["ns", "tc"])
+    template = dict(sheets=[dict(id="s", charts=[own])])
+    pie = dict(type="pie", title="Thực chi", names="ten", values=["tc"])
+    shown, added, asked, others = sheet_charts.without_own(template, {"s": [pie]})
+    assert added == {"s": [pie]} and asked == [pie] and others == [own]
+
+
+def test_a_chart_without_a_subject_shows_what_the_template_shows():
+    own = dict(type="bar", title="Doanh thu", names="ten", values=["dt"])
+    template = dict(sheets=[dict(id="s", charts=[own])])
+    drawn = {
+        "s": [dict(type="column", title="Cả ba", names="ten", values=["sl", "gia"])]
+    }
+    for request, same in (
+        ("có dòng tổng và biểu đồ cột.", True),
+        ("vẽ biểu đồ cột số lượng", False),
+        ("vẽ biểu đồ cột so sánh ba số đó", False),
+    ):
+        found = sheet_charts.own_first(template, drawn, request)
+        assert (found["s"][0]["values"] == ["dt"]) is same
+        assert found["s"][0]["type"] == "column"
+
+
+def test_sales_are_not_a_cost_of_the_diary():
+    """500 chickens sold became a loss of 60 million (live 2027-01-02)."""
+    template = LIBRARY["nong-nghiep"]
+    sold = "500 con gà, giá bán 120.000 đồng/con, thức ăn 30 triệu. Tính doanh thu, lợi nhuận"
+
+    def held(**more):
+        rows = [dict(viec="Bán gà", sl=500, gia=120000), dict(vt="Thức ăn", khac=3e7)]
+        parts = {sheet["id"]: dict(inputs={}, rows=[]) for sheet in template["sheets"]}
+        parts["nn"]["rows"] = [{**rows[0], **more}, rows[1]]
+        return dict(sheets=parts)
+
+    assert sheet_templates.sales_as_costs(template, held(), sold)
+    assert not sheet_templates.sales_as_costs(template, held(thu=6e7), sold)
+    for only_costs in (
+        "nhật ký nuôi gà: thức ăn 30 triệu",
+        "sổ thu chi: chi điện 2 triệu",
+    ):
+        assert not sheet_templates.sales_as_costs(template, held(), only_costs)
+    # Another column for the sales, or none at all: nothing to object to.
+    shop = LIBRARY["doanh-thu-san-pham"]
+    goods = dict(
+        sheets={shop["sheets"][0]["id"]: dict(inputs={}, rows=[dict(sl=5, gia=9)])}
+    )
+    assert not sheet_templates.sales_as_costs(shop, goods, sold)
+
+
+def test_the_reply_says_nothing_of_charts_the_app_draws():
+    told = "Quỹ còn 2.900.000 đồng. Để vẽ biểu đồ, bạn cần tự tạo biểu đồ từ 7.500.000 đồng."
+    assert sheet_files.to_the_point(told) == "Quỹ còn 2.900.000 đồng."
+
+
+def test_a_file_from_the_last_reply_is_known():
+    from types import SimpleNamespace
+
+    from apps.harness import document_tools
+
+    table = "| Cà phê | 112.200.467 | 95 |\n| Nước mắm | 92.168.562 | 102 |"
+    for words, reply, found in (
+        ("Làm tệp Excel tổng hợp từ kết quả đó", table, True),
+        ("Làm tệp Excel từ tệp bán hàng", table, False),
+        ("Làm tệp Excel tổng hợp từ kết quả đó", "Xin chào", False),
+    ):
+        messages = [
+            dict(role="assistant", content=reply),
+            dict(role="user", content=words),
+        ]
+        call = SimpleNamespace(messages=messages, owner_text=words, arguments={})
+        assert document_tools.from_reply(call) is found
+
+
+def test_profit_is_a_line_where_two_periods_are_compared():
+    template = LIBRARY["so-sanh-tang-truong"]
+    rows = [dict(ten=name, a=5, b=6) for name in ("Doanh thu", "Chi phí", "Lợi nhuận")]
+    values = dict(sheets={"ss": dict(inputs={}, rows=rows)})
+    assert not sheet_templates.result_rows(template, values)
+
+
+def test_the_assistant_addressed_as_ban_sells_nothing():
+    template = LIBRARY["thu-chi"]
+    rows = [dict(nd="Điện", chi=5e5)]
+    values = dict(
+        sheets={s["id"]: dict(inputs={}, rows=rows) for s in template["sheets"]}
+    )
+    asked = "Bạn lập giúp mình sổ thu chi: chi điện 500k, xem còn lại bao nhiêu"
+    assert not sheet_templates.sales_as_costs(template, values, asked)
+    assert sheet_templates.sales_as_costs(template, values, "bán 5 con gà, tính lãi")
+
+
+def test_an_empty_form_of_two_quarters_keeps_its_months():
+    template = LIBRARY["doanh-thu-thang"]
+    for request, other in (
+        ("kế hoạch bán hàng quý 3 và quý 4 năm 2027", False),
+        ("doanh thu quý 1 là 420, quý 2 là 515", True),
+    ):
+        assert sheet_templates.in_other_periods(template, request) is other
+
+
+def test_figures_named_before_the_chart_are_drawn():
+    own = dict(type="column", title="Cả hai", names="ten", values=["ns", "tc"])
+    template = dict(sheets=[dict(id="s", charts=[own])])
+    left = {"s": [dict(type="column", title="Còn lại", names="ten", values=["cl"])]}
+    for request in (
+        "vẽ số còn lại của từng khoản bằng biểu đồ cột",
+        "thể hiện số còn lại trên biểu đồ cột",
+    ):
+        assert sheet_charts.own_first(template, left, request) == left
+    pie = {"s": [dict(type="pie", title="Chi", names="ten", values=["tc"])]}
+    assert sheet_charts.own_first(template, pie, "có biểu đồ tròn") == pie
+
+
+def test_a_column_with_another_title_stays_in_the_chart():
+    columns = ["Lương › Lương tháng", "Lương › Phụ cấp", "Lương › Thực lĩnh"]
+    answer = dict(charts=[dict(values=columns)])
+    asked = "biểu đồ cột lương cơ bản, phụ cấp và thực lĩnh"
+    assert sheet_charts.as_told(answer, asked)["charts"][0]["values"] == columns
+    only = sheet_charts.as_told(answer, "biểu đồ cột thực lĩnh")["charts"][0]
+    assert only["values"] == columns[2:]
+
+
+def test_products_are_no_months():
+    """Three products stood under January, February and March (live 2027-01-02)."""
+    template = LIBRARY["doanh-thu-thang"]
+    (sheet,) = [s for s in template["sheets"] if s["id"] == "dt"]
+    first = [row["id"] for row in sheet["rows"]["fixed"]][:2]
+    values = dict(
+        sheets={
+            s["id"]: dict(inputs={}, rows=[dict(row=one, dt=5e6) for one in first])
+            if s is sheet
+            else dict(inputs={}, rows=[])
+            for s in template["sheets"]
+        }
+    )
+    for said, wrong in (
+        ("tệp tổng hợp từ kết quả đó\n| Cà phê | 5.000.000 |", True),
+        ("doanh thu ba tháng đầu: 5 triệu, 5 triệu", False),
+    ):
+        assert sheet_templates.months_made_up(template, values, said) is wrong
+    values["sheets"]["dt"]["rows"] = []
+    assert not sheet_templates.months_made_up(template, values, "bảng doanh thu")
+
+
+def test_the_wage_of_a_day_is_no_wage_of_a_month():
+    for name, wrong in (("bang-luong", True), ("luong-cong-nhat", False)):
+        template = LIBRARY[name]
+        money = {"bang-luong": "lcb", "luong-cong-nhat": "gia"}[name]
+        values = dict(sheets={s["id"]: dict(rows=[]) for s in template["sheets"]})
+        values["sheets"]["bl"]["rows"] = [{money: 300_000}]
+        check = sheet_templates.wages_of_a_day
+        assert check(template, values, "Hoa lương ngày 300 nghìn làm 26 ngày") is wrong
+        assert not check(template, values, "Hoa lương 9 triệu, làm 26 ngày")
+        assert not check(template, values, "lương theo ngày công, Hoa 9 triệu")
+        assert not check(template, values, "lương 9 triệu, phụ cấp 30k/ngày")
+        assert check(template, values, "lương Hoa 300k/ngày, 26 công") is wrong
+        values["sheets"]["bl"]["rows"] = [{"ten": "Hoa"}]
+        assert check(template, values, "Hoa lương ngày 300 nghìn") is wrong
+        assert not check(template, values, "lương tháng 9 triệu, tính lương ngày")

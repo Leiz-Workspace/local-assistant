@@ -21,6 +21,12 @@ AMOUNT = re.compile(
     r"\s*(đồng|đ|vnđ|vnd|dong)?(?!\w|/\s*\d)",
     re.IGNORECASE,
 )
+# What a number after an amount counts: "350 nghìn 24 ngày" is no 350.240. Without marks
+# "nam" and "lan" are names, and "ngay" is at once.
+COUNTED_AFTER = re.compile(
+    r"\s*(?:ngày|giờ|gio|tháng|thang|tuần|năm|buổi|buoi|người|nguoi|lần)(?!\w)",
+    re.IGNORECASE,
+)
 LIMIT = 10**15
 UNIT_LIST = re.compile(
     r"(?P<before>[^\W\d]+\s+)?(?<![\w.,/])(?P<list>\d{1,3}(?:[.,]\d{1,2})?"
@@ -91,6 +97,16 @@ def amounts(text):
         value = int(whole) * scale
         if part:
             value += int(part) * scale // 10 ** len(part)
+        if (
+            tail
+            and len(tail) < 3
+            and (
+                COUNTED_AFTER.match(text, match.end(3))
+                or (len(tail) == 2 and scale == 1000)
+            )
+        ):
+            # Nobody says "350 nghìn 24" for an amount.
+            tail = None
         if tail and tail.isdigit() and scale > 1:
             # "2 triệu 500" and "2 triệu 5" are both said for 2,500,000; a shorter tail may
             # also start the next phrase ("15 triệu 3 tháng"), so the bare amount stays too.

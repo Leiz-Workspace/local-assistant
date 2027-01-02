@@ -558,3 +558,194 @@ def test_a_month_of_rent_is_not_paid_every_week():
     assert not plan_formulas.spread_amounts(plan, said + " mỗi tuần")
     cells[0][0]["value"] = "Tháng"
     assert not plan_formulas.spread_amounts(plan, said)
+
+
+def test_an_average_gets_its_brackets():
+    """Live 2027-01-02: "=B2+C2/2" gave 11,5 for the marks 8 and 7."""
+    for title, formula, right in (
+        ("Điểm trung bình", "=B2+C2/2", "=(B2+C2)/2"),
+        ("Tổng", "=B2+C2/2", "=B2+C2/2"),
+        ("Điểm trung bình", "=B2+C2/3", "=B2+C2/3"),
+    ):
+        rows = [["Tên", "Toán", "Văn", title], ["An", 8, 7, {"formula": formula}]]
+        plan = dict(title="Điểm", sheets=[dict(name="Điểm", header=True, rows=rows)])
+        mended = plan_formulas.mended_formulas(plan)["sheets"][0]["rows"][1][3]
+        assert plan_formulas.formula_of(mended) == right
+
+
+def test_a_criterion_gets_its_quotes():
+    for formula, right in (
+        ("=SUMIF(Thu!B:B,<>)", '=SUMIF(Thu!B:B,"<>")'),
+        ("=COUNTIF(B2:B9,>=5)", '=COUNTIF(B2:B9,">=5")'),
+        ('=SUMIF(B:B,"<>")', '=SUMIF(B:B,"<>")'),
+        ("=IF(B2>5,1,0)", "=IF(B2>5,1,0)"),
+    ):
+        assert plan_formulas.with_quoted_criteria(formula) == right
+
+
+def test_a_total_repeated_on_every_row_becomes_one_row():
+    """Live 2027-01-02: six months had "=SUM(B2)", "=SUM(B3)" and no total."""
+    rows = [["Tháng", "Tiền", "Tổng"]]
+    rows += [[n, 10 * n, {"formula": f"=SUM(B{n + 1})"}] for n in (1, 2, 3)]
+    plan = dict(title="Điện", sheets=[dict(name="Điện", header=True, rows=rows)])
+    mended = plan_formulas.mended_formulas(plan)["sheets"][0]["rows"]
+    assert len(mended) == 5 and len(mended[0]) == 2
+    assert mended[-1] == ["Tổng cộng", {"formula": "=SUM(B2:B4)"}]
+    rows[2][2] = {"formula": "=A3*B3"}
+    assert len(plan_formulas.mended_formulas(plan)["sheets"][0]["rows"]) == 4
+
+
+def totals(title, *last, charts=(), end=None):
+    rows = [["Tháng", "Tiền", title]]
+    rows += [[f"T{n}", 10 * n, cell] for n, cell in enumerate(last, 1)]
+    rows += [end] if end else []
+    sheet = dict(name="Điện", header=True, rows=rows, charts=list(charts))
+    return plan_formulas.mended_formulas(dict(title="Điện", sheets=[sheet]))["sheets"][
+        0
+    ]["rows"]
+
+
+def test_a_running_total_called_the_total_becomes_one_row():
+    chart = dict(type="column", data="B1:B4", categories="A2:A4")
+    running = 10, {"formula": "=C2+B3"}, {"formula": "=C3+B4"}
+    ranged = [{"formula": f"=SUM($B$2:B{n})"} for n in (2, 3, 4)]
+    for cells in (running, ranged):
+        rows = totals("Tổng", *cells, charts=[chart])
+        assert (
+            rows[-1] == ["Tổng cộng", {"formula": "=SUM(B2:B4)"}] and len(rows[0]) == 2
+        )
+    # Asked for as a running total, already summed, or drawn: it stays.
+    assert len(totals("Cộng dồn", *running)[0]) == 3
+    end = ["Tổng cộng", {"formula": "=SUM(B2:B4)"}, {"formula": "=B5"}]
+    repeated = [{"formula": f"=SUM(B{n})"} for n in (2, 3, 4)]
+    assert len(totals("Tổng", *repeated, end=end)) == 5
+    assert len(totals("Tổng", *running, charts=[dict(chart, data="C1:C4")])[0]) == 3
+
+
+def test_growth_rates_are_not_added_up():
+    rows = [
+        ["Quý", "Thu", "Tăng trưởng %"],
+        [1, 420, 0],
+        [2, 515, {"formula": "=(B3-B2)/B2"}],
+    ]
+    rows += [["Tổng", {"formula": "=SUM(B2:B3)"}, {"formula": "=SUM(C2:C3)"}]]
+    plan = dict(title="Quý", sheets=[dict(name="Quý", header=True, rows=rows)])
+    last = plan_formulas.mended_formulas(plan)["sheets"][0]["rows"][-1]
+    assert plan_formulas.formula_of(last[1]) and last[2] is None
+
+
+def test_a_chart_of_one_repeated_total_shows_the_parts():
+    rows = [["Lớp", "Số lượng", "Tổng"]]
+    rows += [
+        [name, n, {"formula": "=SUM(B2:B4)"}]
+        for name, n in (("A", 25), ("B", 30), ("C", 18))
+    ]
+    pie = dict(type="pie", data="C1:C4", categories="A2:A4")
+    sheet = dict(name="Lớp", header=True, rows=rows, charts=[pie])
+    mended = plan_formulas.mended_formulas(dict(title="Lớp", sheets=[sheet]))["sheets"][
+        0
+    ]
+    assert mended["charts"][0]["data"] == "B1:B4"
+    rows[2][2] = {"formula": "=B3*2"}
+    mended = plan_formulas.mended_formulas(dict(title="Lớp", sheets=[sheet]))["sheets"][
+        0
+    ]
+    assert mended["charts"][0]["data"] == "C1:C4"
+
+
+def test_bare_titles_in_a_formula_are_the_cells_of_the_row():
+    """Live 2027-01-02: the averages of five pupils said that they can not be counted."""
+    for written, right in (
+        ("=(Toán+Văn)/2", "=(B2+C2)/2"),
+        ("=AVERAGE(Toán, Văn)", "=AVERAGE(B2, C2)"),
+        ("=AVG(B2,C2)", "=AVERAGE(B2,C2)"),
+        ("=AVERAGE(B2:C2)", "=AVERAGE(B2:C2)"),
+    ):
+        rows = [["Tên", "Toán", "Văn", "TB"], ["An", 8, 7, {"formula": written}]]
+        plan = dict(title="Điểm", sheets=[dict(name="Điểm", header=True, rows=rows)])
+        cell = plan_formulas.mended_formulas(plan)["sheets"][0]["rows"][1][3]
+        assert cell["formula"] == right
+
+
+def test_one_total_beside_every_row_becomes_the_last_row():
+    chart = dict(type="column", data="B1:B4", categories="A2:A4")
+    whole = [{"formula": "=SUM(B2:B4)"}] * 3
+    rows = totals("Tổng quỹ lương", *whole, charts=[chart])
+    assert len(rows[0]) == 2 and rows[-1] == ["Tổng cộng", {"formula": "=SUM(B2:B4)"}]
+    repeated = [{"formula": f"=SUM(B{n})"} for n in (2, 3, 4)]
+    assert len(totals("Tổng tiền", *repeated)) == 5
+    # A part of the column is no total of it.
+    assert len(totals("Tổng", *[{"formula": "=SUM(B2:B3)"}] * 3)[0]) == 3
+
+
+def test_a_running_total_or_a_second_total_is_left_alone():
+    running = [{"formula": f"=SUM(B$2:B{n})"} for n in (2, 3, 4)]
+    for title in ("Tổng số km đã chạy", "Tổng tiền tích lũy"):
+        assert len(totals(title, *running)[0]) == 3
+    named = [["STT", "Khoản", "Tiền", "Tổng"]]
+    named += [[n, "Gạo", 5, {"formula": f"=C{n + 1}"}] for n in (1, 2)]
+    named += [[None, "Tổng cộng", {"formula": "=SUM(C2:C3)"}, {"formula": "=C4"}]]
+    plan = dict(title="x", sheets=[dict(name="x", header=True, rows=named)])
+    assert len(plan_formulas.mended_formulas(plan)["sheets"][0]["rows"]) == 4
+
+
+def test_the_quarter_before_is_the_cell_above():
+    """Live 2027-01-02: "=(B4-B2:B3)/B2:B3" is an error in Excel."""
+    growth = '=IFERROR(([@[Thu (triệu)]]-[Thu (triệu)])/[Thu (triệu)]*100, "")'
+    rows = [["Quý", "Thu (triệu)", "Tăng trưởng"], ["Quý 1", 420, None]]
+    rows += [
+        [name, n, {"formula": growth}] for name, n in (("Quý 2", 515), ("Quý 3", 480))
+    ]
+    plan = dict(title="Quý", sheets=[dict(name="Quý", header=True, rows=rows)])
+    cells = [r[2] for r in plan_formulas.mended_formulas(plan)["sheets"][0]["rows"][2:]]
+    assert [cell["formula"] for cell in cells] == [
+        '=IFERROR((B3-B2)/B2*100, "")',
+        '=IFERROR((B4-B3)/B3*100, "")',
+    ]
+    for kept in ("=B4/SUM(B2:B3)", "=B4-SUM(B2:B3)", "=SUM(B2:B3)"):
+        assert plan_formulas.with_cell_before(3, kept) == kept
+
+
+def test_the_first_quarter_has_no_growth():
+    """Live 2027-01-02: "=(B2-B1)/B1" read the title "Doanh thu"."""
+    rows = [["Quý", "Thu", "Tăng"]]
+    rows += [
+        [n, 400 + n, {"formula": f"=IF(B{n + 1}=0,0,(B{n + 1}-B{n})/B{n}*100)"}]
+        for n in (1, 2)
+    ]
+    plan = dict(title="Quý", sheets=[dict(name="Quý", header=True, rows=rows)])
+    cells = [r[2] for r in plan_formulas.mended_formulas(plan)["sheets"][0]["rows"][1:]]
+    assert cells[0] is None and "B3-B2" in cells[1]["formula"]
+
+
+def test_a_total_that_names_its_column_becomes_the_last_row():
+    """Live 2027-01-02: "=SUM([@Tiền])" became "=SUM(B2)" after the check for totals."""
+    rows = totals("Tổng", *[{"formula": "=SUM([@Tiền])"}] * 3)
+    assert rows[-1] == ["Tổng cộng", {"formula": "=SUM(B2:B4)"}] and len(rows[0]) == 2
+
+
+def test_a_chart_of_names_is_left_out():
+    rows = [["Tên", "Lương"], ["Hoa", 5], ["Nam", 6], ["Lan", 7]]
+    names = dict(type="column", data="A3:A4", categories="A3:A4")
+    wages = dict(type="column", data="B1:B4", categories="A2:A4")
+    charts = ["a chart", names, wages]
+    sheet = dict(name="Lương", header=True, rows=rows, charts=charts)
+    plan = plan_formulas.mended_formulas(dict(title="Lương", sheets=[sheet]))
+    assert plan["sheets"][0]["charts"] == [wages]
+
+
+def test_a_sheet_name_with_a_space_gets_its_quotes():
+    names = ["Bảng lương", "Bảng lương 2", "Chi", "Tom's list"]
+    for said, right in (
+        ("=Bảng lương!D4", "='Bảng lương'!D4"),
+        ("=SUM(bảng lương 2!D2:D3)", "=SUM('Bảng lương 2'!D2:D3)"),
+        ("=Tom's list!A1", "='Tom''s list'!A1"),
+    ):
+        assert plan_formulas.with_known_sheets(said, names) == right
+    for kept in (
+        "='Bảng lương'!D4",
+        "=Chi!D4",
+        '=IF(A1="Bảng lương!",1,2)',
+        "=[khác.xlsx]Bảng lương!D4",
+    ):
+        assert plan_formulas.with_known_sheets(kept, names) == kept

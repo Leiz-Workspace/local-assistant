@@ -993,6 +993,22 @@ def workbook_chart(chart, sheet, sizes, cells):
     )
 
 
+def hides_cells(anchor, rows):
+    """Whether a chart at this cell would lie over cells of the sheet (live 2027-01-02)."""
+    row, column = plain_cell(anchor)
+    return any(
+        cell not in (None, "") and not (type(cell) is dict and cell.get("value") == "")
+        for cells in rows[row - 1 : row + 9]
+        for cell in cells[column - 1 : column + 4]
+    )
+
+
+def on_top(anchor, other):
+    """Whether two charts at these cells cover each other; a chart is eight columns wide."""
+    (row, column), (below, right) = plain_cell(anchor), plain_cell(other)
+    return abs(row - below) < CHART_ROWS - 2 and abs(column - right) < 6
+
+
 def place_default_charts(charts, column):
     """Anchor each chart without one in the default column, on the first free rows.
 
@@ -1335,6 +1351,16 @@ def validate_workbook_plan(value):
             entry["pivot"] = sheet_pivot(entry["pivot"], sizes, entry["name"])
         # A default chart goes right of the sheet's own data.
         column = column_letters(min(sizes[entry["name"]][1] + 2, MAX_COLUMN))
+        for chart in entry["charts"]:
+            if chart["anchor"] and hides_cells(chart["anchor"], entry["rows"]):
+                chart["anchor"] = None
+        for place, chart in enumerate(entry["charts"]):
+            if chart["anchor"] and any(
+                on_top(chart["anchor"], other["anchor"])
+                for other in entry["charts"][:place]
+                if other["anchor"]
+            ):
+                chart["anchor"] = None
         place_default_charts(entry["charts"], column)
     return dict(title=title_of(value["title"]), sheets=clean)
 

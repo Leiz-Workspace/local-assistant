@@ -88,6 +88,49 @@ def moved(text, own, offsets):
     return REFERENCE.sub(down, text)
 
 
+def with_titles_in_place(decoded):
+    """The plan without the name of the file in front of the titles of a table.
+
+    Live 2027-01-02: "Monthly Rainfall 2027 | Month | Rainfall" stood over "Jan | 20", so
+    every title was one column too far right.
+    """
+
+    def width(row):
+        return max(
+            (at for at, c in enumerate(row, 1) if c not in (None, "", {})), default=0
+        )
+
+    sheets = []
+    name = re.sub(r"\.xlsx$", "", str(decoded.get("title") or "")).strip().casefold()
+    for sheet in decoded["sheets"]:
+        rows = sheet["rows"]
+        wide = {width(row) for row in rows[1:] if width(row)}
+        if (
+            len(name.split()) > 2
+            and len(rows) > 2
+            and rows[0]
+            and str(value_of(rows[0][0]) or "").strip().casefold() == name
+            and wide == {width(rows[0]) - 1}
+            # An empty cell the planner wrote is a column the user fills in.
+            and max(map(len, rows[1:])) < len(rows[0])
+        ):
+            sheet = {**sheet, "rows": [rows[0][1:], *rows[1:]]}
+        sheets.append(sheet)
+    if all(new is old for new, old in zip(sheets, decoded["sheets"])):
+        return decoded
+    return {**decoded, "sheets": sheets}
+
+
+def moved_range(text, own, offsets):
+    """The range of a chart; the planner writes "Danh sách!B2:B5" without the quotes."""
+    name, mark, cells = text.rpartition("!")
+    if not mark:
+        return moved(text, own, offsets)
+    name = name.strip()
+    bare = name[1:-1].replace("''", "'") if name[:1] == name[-1:] == "'" else name
+    return f"{name}!{moved(cells, bare, offsets)}"
+
+
 def moved_cell(cell, own, offsets):
     """A cell with its formula rewritten for the new rows."""
     formula = formula_in(cell)
@@ -100,7 +143,7 @@ def moved_cell(cell, own, offsets):
     return moved(formula, own, offsets)
 
 
-def framed(decoded, request, language="vi"):
+def framed(decoded, request, language="vi", charted=False):
     """(The decoded plan with a page around every table, how far each sheet moved)."""
     kinds = {sheet["name"]: kind_of(sheet) for sheet in decoded["sheets"]}
     cells = [cell for s in decoded["sheets"] for row in s["rows"] for cell in row]
@@ -122,7 +165,7 @@ def framed(decoded, request, language="vi"):
         rows = [[moved_cell(cell, name, offsets) for cell in row] for row in rows]
         charts = [
             {
-                key: moved(value, name, offsets)
+                key: moved_range(value, name, offsets)
                 if key in ("data", "categories", "anchor") and type(value) is str
                 else value
                 for key, value in chart.items()
@@ -135,7 +178,7 @@ def framed(decoded, request, language="vi"):
             continue
         if kind == "facts":
             rows = [titles, *rows]
-            if not CHART_ASKED.search(fold(request)):
+            if not charted and not CHART_ASKED.search(fold(request)):
                 # Figures of different units side by side: 12.000 đồng beside 0,1 kg.
                 new["charts"] = []
         wide = max(map(len, rows))
