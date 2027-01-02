@@ -10723,6 +10723,15 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Test:** mọi test có liên quan, 10.852 đạt, 5 bỏ qua.
 - **Đã nạp:** PR #432, app chính từ 2027-01-02 12:52. Thử trên web: 3/3 tệp có biểu đồ, 1/3 đúng hẳn; hai lỗi còn lại sửa ở mục "Tệp Excel ghi đủ số tiền và vẽ đúng cột". Chưa đo trên core.
 
+## 2027-01-02 — Tệp Excel ghi đủ số tiền và vẽ đúng cột (ADR-240 §6)
+
+- **Lỗi:** thử trên app chính, tệp làm từ câu trả lời trước ghi 45 thay cho 45 nghìn nên tổng sai 1.000 lần, và biểu đồ lương vẽ lương ngày với số ngày.
+- **Sửa:** số tiền bị bỏ chữ "nghìn", "triệu" được viết đủ; biểu đồ model vẽ sai cột thì app vẽ lại. Các lỗi khác tìm ra khi đo (dòng tổng, tỷ lệ, trung bình, cột lặp, trang biểu đồ trống) nằm trong ADR.
+- **Soát lại:** năm lượt độc lập. Hai lượt cuối tìm ra 31 trường hợp, phần lớn do luật mới sửa quá tay; đã thu hẹp luật và thêm test.
+- **Đo với unrestricted thật:** lượt cuối 20/20 câu ra tệp Excel, câu nào xin biểu đồ cũng có. 11/11 bảng lương trong ba lượt cuối vẽ đúng tiền lương. Một bảng thuê xe thiếu dòng tiêu đề nên biểu đồ vẽ giá một ngày; các giới hạn khác của model ghi trong ADR.
+- **Test:** 163 tệp test có liên quan, 9.274 đạt, 8 bỏ qua.
+- **Chưa làm:** chưa nạp vào app chính, chưa đo trên core.
+
 ## 2027-01-02 — Địa chỉ web viết trần trong câu trả lời bấm được
 
 - **Lỗi:** mục "Tài liệu tham khảo" in địa chỉ web thành chữ thường. Trang chỉ nhận liên kết viết theo kiểu `[chữ](địa chỉ)`, còn model hay viết địa chỉ trần.
@@ -10772,12 +10781,3 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Còn lại:** nhờ món cho mẹ thì câu trả lời hay gán dị ứng của người dùng cho mẹ; có từ trước, chờ chủ dự án quyết định (ADR-262 mục 7).
 - **Test:** 221 tệp test có nhắc tới bộ nhớ hoặc đường chat: 11.369 đạt, 18 trượt. 2 trong số đó do thay đổi này, đã sửa và chạy lại đạt; 16 test còn lại ở `test_browser_runtime` và `test_tts_voxtral_*` trượt sẵn trên máy này. `benchmarks/tests`: 3.673 đạt, 1 trượt vì thiếu tệp riêng trong `data/backups`.
 - **Chưa làm:** chưa nạp vào app chính.
-
-## 2027-01-02 — Tệp Excel ghi đủ số tiền và vẽ đúng cột (ADR-240 §6)
-
-- **Lỗi:** thử trên app chính, tệp làm từ câu trả lời trước ghi 45 thay cho 45 nghìn nên tổng sai 1.000 lần, và biểu đồ lương vẽ lương ngày với số ngày.
-- **Sửa:** số tiền bị bỏ chữ "nghìn", "triệu" được viết đủ; biểu đồ model vẽ sai cột thì app vẽ lại. Các lỗi khác tìm ra khi đo (dòng tổng, tỷ lệ, trung bình, cột lặp, trang biểu đồ trống) nằm trong ADR.
-- **Soát lại:** năm lượt độc lập. Hai lượt cuối tìm ra 31 trường hợp, phần lớn do luật mới sửa quá tay; đã thu hẹp luật và thêm test.
-- **Đo với unrestricted thật:** lượt cuối 20/20 câu ra tệp Excel, câu nào xin biểu đồ cũng có. 11/11 bảng lương trong ba lượt cuối vẽ đúng tiền lương. Một bảng thuê xe thiếu dòng tiêu đề nên biểu đồ vẽ giá một ngày; các giới hạn khác của model ghi trong ADR.
-- **Test:** 163 tệp test có liên quan, 9.274 đạt, 8 bỏ qua.
-- **Chưa làm:** chưa nạp vào app chính, chưa đo trên core.
