@@ -36,6 +36,17 @@ async def test_a_change_is_scored_by_what_the_memory_holds_afterwards(capsys):
     assert run.after(entries, ops) == ["B.", "C."]
 
 
+@pytest.mark.asyncio
+async def test_wishes_are_scored_by_whether_they_last():
+    rows = ROWS["wishes"]
+    lasting = sum(row["fact"] is not None for row in rows)
+    assert lasting >= run.WISHES_SAVED and len(rows) - lasting > run.WISHES_WRONG
+    line, passed = await run.measure_wishes(Core("request"), rows)
+    assert line == f"saved 0/{lasting} wrong 0/{len(rows) - lasting}" and not passed
+    texts = {row["text"] for row in rows}
+    assert not texts & {row["text"] for row in ROWS["wishes_tuned"]}
+
+
 def test_the_messages_of_changes_are_whole():
     rows = ROWS["changes"]
     assert len({row["id"] for row in rows}) == len(rows) >= run.CHANGES_RIGHT

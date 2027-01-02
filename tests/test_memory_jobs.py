@@ -54,10 +54,17 @@ class FakeInference:
     def __init__(self, replies=()):
         self.replies, self.calls, self.report = list(replies), [], {}
         self.part, self.asked = "about_user", []
+        # What it says of a wish about the answer, or the error of that question.
+        self.holds = "always"
 
     async def plan(self, messages, *, schema, max_output_tokens=None, **options):
         if "1" in schema["properties"]:
             self.asked.append(messages[0]["content"])
+            if schema["properties"]["1"]["type"] == "object":
+                if isinstance(self.holds, BaseException):
+                    raise self.holds
+                row = {"wish": "x", "lasting": "x", "holds": self.holds}
+                return json.dumps(dict.fromkeys(schema["properties"], row)), {}
             answer = {number: self.part for number in schema["properties"]}
             return json.dumps(answer), dict(self.report)
         self.calls.append(
@@ -215,6 +222,45 @@ async def test_a_message_that_tells_nothing_costs_one_short_question(setup):
     assert (done["state"], done["code"]) == ("none", None)
     assert (len(service.inference.asked), service.inference.calls) == (1, [])
     assert store.view(owner).entries == ()
+
+
+ENGLISH = output([{"kind": "preference", "text": "Trả lời bằng tiếng Anh."}])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("holds", "explicit", "saved"),
+    [
+        ("always", False, True),
+        ("this_answer", False, False),
+        # Who asks to remember it is not asked about again.
+        ("this_answer", True, True),
+        # A wish nobody confirmed is not kept.
+        (RuntimeError("x"), False, False),
+        (IncompleteCompletion("INCOMPLETE", "{"), False, False),
+    ],
+)
+async def test_a_wish_for_one_answer_is_not_remembered(setup, holds, explicit, saved):
+    """ "trả lời bằng tiếng Anh nhé" beside a question stayed for good (live 2027-01-02)."""
+    jobs, service, store = setup([ENGLISH])
+    service.inference.part, service.inference.holds = "from_now_on", holds
+    owner = uuid4()
+    item = turn(owner, "Trả lời bằng tiếng Anh nhé", explicit=explicit)
+    jobs.turn_completed(item)
+    state = (await terminal(jobs, owner, item.turn_id))[-1]["state"]
+    assert state == ("saved" if saved else "none")
+    assert len(store.view(owner).entries) == len(service.inference.calls) == saved
+
+
+@pytest.mark.asyncio
+async def test_other_messages_are_not_asked_how_long_they_hold(setup):
+    jobs, service, store = setup([NAME])
+    service.inference.holds = RuntimeError("asked")
+    owner = uuid4()
+    item = turn(owner)
+    jobs.turn_completed(item)
+    assert (await terminal(jobs, owner, item.turn_id))[-1]["state"] == "saved"
+    assert len(service.inference.asked) == 1
 
 
 @pytest.mark.asyncio

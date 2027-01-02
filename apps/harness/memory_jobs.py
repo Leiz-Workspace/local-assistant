@@ -31,18 +31,22 @@ from src.application.services.memory_extractor import (
     build_confirm_schema,
     build_parts_messages,
     build_parts_schema,
+    build_wish_messages,
+    build_wish_schema,
     editable_aliases,
     event_ops,
     in_typed_words,
     is_duplicate,
     confirmed_deletes,
     doubtful_deletes,
+    lasting_wishes,
     message_parts,
     parse_extract_output,
     plan_operations,
     same_turn_duplicate,
     select_entries,
     told_parts,
+    wished_parts,
     worth_extracting,
 )
 from src.application.services.memory_policy import MemoryError, forget_intent
@@ -57,7 +61,7 @@ from src.application.services.memory_summary import (
 )
 
 LOGGER = logging.getLogger(__name__)
-# For the one question on what to forget, inside the time of the whole job.
+# For a short question beside the two of every job: what to forget, or whether a wish lasts.
 CONFIRM_SECONDS = 6
 QUEUE_SIZE = 32
 MAX_TRIES = 5
@@ -446,6 +450,23 @@ class MemoryJobs:
             )
         self._extraction_event(turn, state, code)
 
+    async def _lasting(self, inference, text, wishes):
+        """The wishes about the answer that hold for later ones too; "answer in English" does not."""
+        try:
+            async with working(CONFIRM_SECONDS):
+                raw, _ = await inference.plan(
+                    build_wish_messages(text, wishes),
+                    schema=build_wish_schema(wishes),
+                    max_output_tokens=PARTS_OUTPUT_TOKENS,
+                )
+        except AdmissionPreempted:
+            raise
+        except Exception as error:
+            # A wish nobody confirmed is not kept; what else the message told is still saved.
+            LOGGER.warning("memory_wish_failed type=%s", type(error).__name__)
+            return []
+        return lasting_wishes(raw, wishes)
+
     async def _extract(self, job):
         """Ask what the message tells and save it; returns (state, code, counts).
 
@@ -470,6 +491,10 @@ class MemoryJobs:
         )
         job.output_tokens = report.get("output_tokens", -1)
         told, gone = told_parts(raw, parts)
+        wishes = wished_parts(raw, parts)
+        if wishes and not turn.explicit:
+            lasting = await self._lasting(inference, turn.user_text, wishes)
+            told = [part for part in told if part not in wishes or part in lasting]
         job.said = len(told)
         if not told and turn.explicit:
             told = parts

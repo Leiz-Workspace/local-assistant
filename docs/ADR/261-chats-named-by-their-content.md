@@ -1,6 +1,6 @@
 # ADR-261: Model tự đặt tên hội thoại, nhánh nằm dưới hội thoại gốc
 
-- Trạng thái: chạy trên app chính từ 2027-01-02 03:44 (PR #419); đã đo trên core và unrestricted. Phần tên tiếng Anh (§4.1): chạy trên app chính từ 06:25 cùng ngày (PR #426). Phần §4.2: chạy từ 07:40 (PR #427). Phần §4.3: chạy từ 08:11 (PR #428). Phần §4.4: đã viết và đo trên unrestricted, chưa nạp. Từ §4.2 đến §4.4 chưa đo trên core
+- Trạng thái: chạy trên app chính từ 2027-01-02 03:44 (PR #419); đã đo trên core và unrestricted. Phần tên tiếng Anh (§4.1): chạy trên app chính từ 06:25 cùng ngày (PR #426). Phần §4.2: chạy từ 07:40 (PR #427). Phần §4.3: chạy từ 08:11 (PR #428). Phần §4.4: chạy từ 08:39 (PR #429). Từ §4.2 đến §4.4 chưa đo trên core
 - Ngày: 2027-01-02
 - Liên quan: ADR-203, ADR-255, ADR-258, ADR-260; `docs/AEVRA_WEB_UI_SPEC.md`
 
