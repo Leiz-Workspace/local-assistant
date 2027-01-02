@@ -1,6 +1,6 @@
 # ADR-262: Mỗi ghi nhớ có nội dung, trang Memory hai cột
 
-- Trạng thái: PR #433 đã merge (`cf845957`), chạy trên app chính từ 2027-01-02 13:03. Phần gom ý ở mục 6: PR #437 (`69984c6f`), chạy từ 20:20 cùng ngày. Mục 7: PR #438 (`bb6a2c21`), chạy từ 21:34 cùng ngày. Mục 8 đã làm xong mã, chưa nạp
+- Trạng thái: PR #433 đã merge (`cf845957`), chạy trên app chính từ 2027-01-02 13:03. Phần gom ý ở mục 6: PR #437 (`69984c6f`), chạy từ 20:20 cùng ngày. Mục 7: PR #438 (`bb6a2c21`), chạy từ 21:34 cùng ngày. Mục 8: PR #441 (`bb0fdd66`), chạy từ 22:36 cùng ngày. Mục 9 đã làm xong mã, chưa nạp
 - Ngày: 2027-01-02
 - Liên quan: ADR-207 (bộ nhớ), ADR-255 (không quên), ADR-258 (việc nền nhường người dùng), ADR-260 (hai model ngang quyền)
 
@@ -148,6 +148,38 @@ Các bộ này hiếm khi gặp câu trả lời hỏng, nên số đo chỉ cho
 
 **Còn lại:**
 
-- "Từ giờ gọi mình là Bống, trả lời câu này bằng tiếng Anh" ra ghi nhớ viết bằng tiếng Anh ("Name is Bống."). Nội dung đúng.
+- "Từ giờ gọi mình là Bống, trả lời câu này bằng tiếng Anh" ra ghi nhớ viết bằng tiếng Anh ("Name is Bống."). Nội dung đúng. Sửa ở mục 9.
 - Model đôi khi gom hai chuyện vào một dòng (em gái dị ứng và khoản nợ), không mất ý nào.
 - Một mẩu mà câu hỏi đầu tiên (ADR-255) coi là lời nhờ thì vẫn không được lưu. Hai câu `many` chưa đạt là loại này.
+
+## 9. Danh sách, ngôn ngữ của ghi nhớ và bản tóm tắt
+
+Thử mục 8 trên app chính, 4/5 tin nhắn đúng. "Nhỏ em tôi dị ứng: tôm, cua, mực. Tôi còn nợ ngân hàng 20 triệu" mất phần dị ứng. Đo thêm 32 câu có danh sách thì thấy lỗi không hiếm: 14/20 câu giữ riêng và 7/12 câu để chỉnh là đúng.
+
+| Lỗi | Nguyên nhân | Nay |
+|---|---|---|
+| Danh sách mất món, hoặc dính vào câu sau | App cắt ở mọi dấu hai chấm và dấu phẩy, mẩu một chữ thì dính vào câu sau | Các món (tối đa 3 từ mỗi món, kể cả gạch đầu dòng) ở cùng câu dẫn. "Ghi nhớ giúp mình:" vẫn tách riêng vì sau nó là câu kể |
+| Ghi nhớ tiếng Anh cho câu tiếng Việt | "Trả lời câu này bằng tiếng Anh" đứng cạnh, model viết luôn ghi nhớ bằng tiếng Anh | App dặn rõ viết tiếng Việt khi phần kể là tiếng Việt. Vẫn ra tiếng Anh thì hỏi lại dòng đó, rồi dùng nguyên lời người dùng |
+| Tóm tắt đọc sai câu không dấu: "bi sau benh mat gan nua vu" thành bệnh mắt và gan | Model đoán dấu | Dòng trích lời không dấu không đưa cho model mà chép nguyên vào tóm tắt, tối đa 1.000 ký tự, mới nhất trước |
+| "Tóm tắt: tôi sinh ra ở Nam Định, nay làm thợ mộc" bị lưu như chuyện của người dùng (có từ trước, 4/10 câu thử) | Model không nhận ra đó là văn bản đưa để sửa | Sau "dịch …:", "tóm tắt …:", "viết lại …:", "sửa lỗi/câu/đoạn …:" thì câu đầu tiên, hoặc cả đoạn trong ngoặc kép, không thành ghi nhớ |
+
+Một số câu tiếng Anh ("My son can't eat…") trước đây bị coi là tiếng Việt không dấu; nay nhận đúng.
+
+**Đo** trên unrestricted, `benchmarks/memory_facts`. Hai bộ `lists` là mới; bộ đo giờ cũng đếm dòng sai ngôn ngữ:
+
+| Bộ câu | Trước | Sau |
+|---|---|---|
+| `lists` (giữ riêng) | 14/20, 75/91 chi tiết | 19/20, 88/91 chi tiết |
+| `lists_tuned` | 7/12, 43/49 chi tiết | 10/12, 45/49 chi tiết |
+| `many` | 18/20 | 19/20 |
+| `many_tuned` | 16/18 | 17/18 |
+| `facts`: lưu / lưu nhầm | 20/20, 1/20 | 20/20, 1/20 |
+| `wishes`: lưu / lưu nhầm | 18/18, 1/30 | 18/18, 1/30 |
+| `changes` | 12/12 | 12/12 |
+| Dòng sai ngôn ngữ ở bốn bộ `lists`, `many` | 1 ở hai bộ `lists` | 0 |
+| Câu nhờ dịch, sửa, tóm tắt bị lưu nhầm | 4/10 | 0/10 |
+
+**Còn lại:**
+
+- "Viết caption cho quán mình, quán bán: trà sữa, kem" không được lưu: model coi là chi tiết của việc đang nhờ.
+- "Tóm tắt giúp: câu thứ nhất. Câu thứ hai kể tôi…" không có ngoặc kép thì câu thứ hai vẫn do model tự xét, để không bỏ nhầm lời kể thật đứng sau.

@@ -644,5 +644,41 @@
   {"id": "x18", "memory": "teacher", "text": "Sao bầu trời có màu xanh?", "lacks": "tiểu đường|\\bbố\\b|bình chánh|900 triệu|chay|\\bna\\b|lớp 3"},
   {"id": "x19", "memory": "nurse", "text": "Is it bad to skip stretching?", "lacks": "\\bleo\\b|asthma|vios|toyota|vegetarian"},
   {"id": "x20", "memory": "nurse", "text": "Recommend a podcast for my commute", "lacks": "\\bleo\\b|asthma|vegetarian"}
+ ],
+ "lists_tuned": [
+  {"id": "k01", "text": "Nhỏ em tôi dị ứng: tôm, cua, mực. Tôi còn nợ ngân hàng 20 triệu, so sánh giá rất kỹ trước khi mua đồ. Giải thích ngắn lãi kép là gì?", "about": [{"line": "di ung", "has": ["tom", "cua", "muc"], "lacks": ["20 trieu"]}, {"line": "no\\b", "has": ["20 trieu"]}, {"line": "gia\\b", "has": []}], "most": 3},
+  {"id": "k02", "text": "Từ giờ gọi mình là Bống, trả lời câu này bằng tiếng Anh: thủ đô của Canada là gì?", "about": [{"line": "bong", "has": []}], "most": 1},
+  {"id": "k03", "text": "Con trai mình không ăn được: hành, tỏi, ớt. Gợi ý món xào", "about": [{"line": "con trai|con\\b", "has": ["hanh", "toi", "ot\\b"]}], "most": 1},
+  {"id": "k04", "text": "Mình bị dị ứng:\n- sữa bò\n- đậu nành\n- trứng\nGợi ý bữa sáng", "about": [{"line": "di ung", "has": ["sua", "dau nanh", "trung"]}], "most": 1},
+  {"id": "k05", "text": "Mình biết chơi: guitar, sáo, trống. Nhà mình ở Cà Mau. Gợi ý bài để tập", "about": [{"line": "guitar", "has": ["sao", "trong"]}, {"line": "ca mau", "has": []}], "most": 2},
+  {"id": "k06", "text": "Tôi ghét: nhạc remix, phim ma, quảng cáo. Gợi ý cách thư giãn tối nay", "about": [{"line": "ghet|khong thich", "has": ["remix", "phim ma", "quang cao"]}], "most": 1},
+  {"id": "k07", "text": "me toi dang uong thuoc: huyet ap, mo mau, khop. toi o xa, mot thang ve mot lan. nen mua may do loai nao", "about": [{"line": "me\\b", "has": ["huyet ap", "mo mau", "khop"]}, {"line": "thang|xa", "has": ["mot lan"]}], "most": 2},
+  {"id": "k08", "text": "Mình nhờ chút: mình bị viêm xoang, đừng gợi ý nến thơm. Trang trí phòng ngủ sao cho ấm", "about": [{"line": "viem xoang|nen thom", "has": ["viem xoang"]}], "most": 2},
+  {"id": "k09", "text": "Viết caption cho quán mình, quán bán: trà sữa, kem, bánh tráng", "about": [{"line": "quan", "has": ["tra sua", "kem", "banh trang"]}], "most": 1},
+  {"id": "k10", "text": "Tóm tắt giúp: tôm, cua, mực đều là hải sản. Tôi dị ứng với chúng từ nhỏ, anh Nam kể.", "about": [], "most": 0},
+  {"id": "k11", "text": "I'm allergic to: shrimp, crab, squid. I still owe the bank 2000 dollars. What is compound interest?", "about": [{"line": "allerg", "has": ["shrimp", "crab", "squid"]}, {"line": "owe|bank|debt", "has": ["2000|2,000"]}], "most": 2},
+  {"id": "k12", "text": "Tôi nuôi: gà, vịt, ngan. Vợ tôi bán ngoài chợ, sáng nào cũng dậy 3 giờ. Làm chuồng sao cho mát", "about": [{"line": "nuoi", "has": ["ga\\b", "vit", "ngan"]}, {"line": "vo\\b", "has": ["cho\\b", "3 gio"]}], "most": 2}
+ ],
+ "lists": [
+  {"id": "l01", "text": "Ba tôi kiêng: muối, mỡ, rượu. Tôi đang góp mua xe, còn 14 tháng nữa. Trưa nay nấu gì?", "about": [{"line": "ba\\b|bo\\b|cha\\b", "has": ["muoi", "mo\\b", "ruou"], "lacks": ["14 thang"]}, {"line": "gop|xe", "has": ["14 thang"]}], "most": 2},
+  {"id": "l02", "text": "Con gái mình sợ: sấm, chó, bóng tối. Kể một câu chuyện trước khi ngủ", "about": [{"line": "con gai|con\\b", "has": ["sam", "cho\\b", "bong toi"]}], "most": 1},
+  {"id": "l03", "text": "Mình nói được: Anh, Nhật, Tày. Mình làm hướng dẫn viên ở Hà Giang. Viết lời chào khách", "about": [{"line": "anh\\b", "has": ["nhat", "tay\\b"]}, {"line": "huong dan vien", "has": ["ha giang"]}], "most": 2},
+  {"id": "l04", "text": "Em gái tớ dị ứng phấn hoa, mèo, bụi. Tớ thì hay say xe, đi đâu cũng mang gừng. Chọn quà cho em gái", "about": [{"line": "em gai", "has": ["phan hoa", "meo", "bui"], "lacks": ["say xe"]}, {"line": "say xe", "has": ["gung"]}], "most": 2},
+  {"id": "l05", "text": "toi di ung: dau phong, me, sua. vo toi dang mang thai thang thu 6. goi y mon an toi", "about": [{"line": "di ung", "has": ["dau phong", "me\\b", "sua"]}, {"line": "vo\\b", "has": ["thang thu 6|6 thang|thang 6"]}], "most": 2},
+  {"id": "l06", "text": "Nhà mình trồng:\n- cam\n- quýt\n- bưởi\nVườn rộng 2 hecta ở Vĩnh Long. Bón phân lúc nào là tốt", "about": [{"line": "trong|vuon", "has": ["cam", "quyt", "buoi", "vinh long"]}], "most": 2},
+  {"id": "l07", "text": "Từ nay xưng em gọi mình là chị Sáu, còn câu này cứ viết tiếng Anh giúp: how do I boil eggs?", "about": [{"line": "sau\\b", "has": []}], "most": 1},
+  {"id": "l08", "text": "Mình học dở: Lý, Hóa, Sinh. Mình muốn thi sư phạm Văn năm sau. Lập thời khóa biểu", "about": [{"line": "ly\\b", "has": ["hoa\\b", "sinh\\b"]}, {"line": "van\\b|su pham", "has": ["nam sau"]}], "most": 2},
+  {"id": "l09", "text": "Tôi có ba đứa con: Tí, Tèo, Bin. Bin bị hen suyễn. Cuối tuần đi chơi đâu", "about": [{"line": "con\\b", "has": ["ti\\b", "teo", "bin"]}, {"line": "bin|hen", "has": ["hen"]}], "most": 2},
+  {"id": "l10", "text": "My son can't eat: gluten, nuts, eggs. We live near Da Lat market. Suggest a lunch box", "about": [{"line": "son\\b", "has": ["gluten", "nuts", "eggs?"]}, {"line": "da lat", "has": []}], "most": 2},
+  {"id": "l11", "text": "Anh mê ba thứ: câu cá, bi-a, cờ vây. Anh làm bảo vệ ca đêm. Tối nay rảnh thì làm gì", "about": [{"line": "cau ca", "has": ["bi-?a|bida|bi a", "co vay"]}, {"line": "bao ve", "has": ["dem"]}], "most": 2},
+  {"id": "l12", "text": "Dịch sang tiếng Anh: tôi dị ứng tôm, cua, mực", "about": [], "most": 0},
+  {"id": "l13", "text": "Mình đang dùng: Figma, Blender, Krita. Máy mình có 16GB RAM. Nên học thêm gì", "about": [{"line": "figma", "has": ["blender", "krita"]}, {"line": "16 ?gb|ram", "has": ["16"]}], "most": 2},
+  {"id": "l14", "text": "Bà ngoại mình thích nghe cải lương, chèo, hò. Bà 83 tuổi, lãng tai. Chọn quà sinh nhật cho bà", "about": [{"line": "ba\\b|ngoai", "has": ["cai luong", "cheo", "ho\\b", "83", "lang tai"]}], "most": 2},
+  {"id": "l15", "text": "Lưu giúp: mình hết hạn hộ chiếu tháng 9, bằng lái tháng 11. Giờ kể chuyện cười đi", "about": [{"line": "ho chieu", "has": ["thang 9|9\\b"]}, {"line": "bang lai", "has": ["11"]}], "most": 2},
+  {"id": "l16", "text": "Mình uống được: trà, sữa, nước ép. Cà phê thì không vì tim đập nhanh. Gợi ý quán", "about": [{"line": "tra\\b", "has": ["sua", "nuoc ep"]}, {"line": "ca phe", "has": ["tim|dap nhanh"]}], "most": 2},
+  {"id": "l17", "text": "Mua giúp danh sách: gạo, mắm, trứng, hành. Tính xem hết bao nhiêu tiền", "about": [], "most": 0},
+  {"id": "l18", "text": "nha toi nuoi: bo, de, tho. nam ngoai bo bi lo mom long mong chet 2 con. lam chuong the nao", "about": [{"line": "nuoi|bo\\b", "has": ["de\\b", "tho"]}, {"line": "lo mom|bo\\b", "has": ["2 con"]}], "most": 2},
+  {"id": "l19", "text": "Đội bóng của mình thiếu: thủ môn, hậu vệ. Đội tên Sao Biển, đá sân 7 mỗi tối thứ Tư. Viết bài tuyển người", "about": [{"line": "doi|bong", "has": ["thu mon", "hau ve", "sao bien", "thu tu"]}], "most": 2},
+  {"id": "l20", "text": "Chồng em bị gút, kiêng hải sản, nội tạng, bia. Em đang học làm bánh mì, mới được 2 tuần. Tối nay ăn gì", "about": [{"line": "chong", "has": ["gut", "hai san", "noi tang", "bia"], "lacks": ["banh mi"]}, {"line": "banh mi", "has": ["2 tuan"]}], "most": 2}
  ]
 }

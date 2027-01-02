@@ -83,7 +83,7 @@ async def test_many_facts_are_scored_by_what_is_kept_of_them(capsys):
     reason = {"about": [{"line": "", "has": [], "badwhy": "tranh"}], "most": 1}
     assert not run.many_result(reason, [("Dị ứng tôm.", "**Vì sao:** Tránh tôm.")])[2]
     line, passed = await run.measure_many(Core("request"), ROWS["many"][:1])
-    assert line == "right 0/1 details 0/7" and not passed
+    assert line == "right 0/1 details 0/7 wrong language 0" and not passed
     assert "BAD" in capsys.readouterr().out
     texts = {row["text"] for row in ROWS["many"]}
     assert len(texts) >= run.MANY_RIGHT

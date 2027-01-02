@@ -10,7 +10,9 @@ a fact in the middle of a long message: what has to be in the memory afterwards 
 not. ``notes`` writes the note behind a saved line (ADR-262): what it has to hold of the message,
 and a reason only where the message gives one; ``notes_tuned`` are those the wording was worked
 out on. ``many`` goes from the message to the notes for messages that tell many facts: nothing
-may be lost, and what belongs together is one memory; ``many_tuned`` as above. ``uses`` looks at
+may be lost, and what belongs together is one memory; ``many_tuned`` as above. ``lists`` does the
+same for messages that name several things in a row ("dị ứng: tôm, cua, mực"), ``lists_tuned`` as
+above. Every line has to be in the language of its message. ``uses`` looks at
 how a note says to use its line: about the line alone, naming whom it is about, with nothing of
 what the message asked for. ``answers`` answers a message beside saved memories: what does not
 bear on it may not be brought up. ``needs`` asks which of them the message needs, the question
@@ -40,7 +42,7 @@ from benchmarks.context_prefix_cache import parse_frames
 from src.application.services import memory_extractor as extractor
 from src.application.services import memory_groups as together
 from src.application.services import memory_notes as notes
-from src.application.services.memory_policy import fold, forget_intent
+from src.application.services.memory_policy import fold, forget_intent, text_language
 from src.application.services.memory_prompt import (
     asked_entries,
     render_memory,
@@ -255,7 +257,7 @@ def many_result(row, saved):
     with all of its details and, where ``why`` is given, with that reason; ``most`` is the
     highest number of them.
     """
-    held, right = 0, 0 < len(saved) <= row["most"]
+    held, right = 0, bool(row["about"]) <= len(saved) <= row["most"]
     for about in row["about"]:
         best, whole = 0, False
         for line, note in saved:
@@ -274,9 +276,16 @@ def many_result(row, saved):
     return held, sum(1 + len(about["has"]) for about in row["about"]), right
 
 
+def foreign_lines(message, saved):
+    """How many lines are in English for a Vietnamese message, or the other way round."""
+    english = message.isascii() and bool(extractor._ENGLISH.search(message))
+    wrong = "vi" if english else "en"
+    return sum(text_language(line) == wrong for line, _ in saved)
+
+
 async def measure_many(inference, rows):
     """The same from the message to the notes, for messages that tell many facts."""
-    right = held = told = 0
+    right = held = told = foreign = 0
 
     async def ask(messages, schema, tokens):
         raw, _ = await inference.plan(messages, schema=schema, max_output_tokens=tokens)
@@ -299,13 +308,22 @@ async def measure_many(inference, rows):
         except Exception as error:
             drops = [getattr(error, "code", type(error).__name__)]
         some, every, good = many_result(row, saved)
+        strange = foreign_lines(text, saved)
+        good, foreign = good and not strange, foreign + strange
         right, held, told = right + good, held + some, told + every
-        print(row["id"], "ok " if good else "BAD", f"{some}/{every}", *drops)
+        print(
+            row["id"],
+            "ok " if good else "BAD",
+            f"{some}/{every}",
+            *drops,
+            "LANGUAGE" * bool(strange),
+        )
         print("   groups:", groups)
         for line, note in saved:
             print("   -", repr(line), "|", repr(note), flush=True)
     passed = right >= MANY_RIGHT and held >= MANY_HELD * told
-    return f"right {right}/{len(rows)} details {held}/{told}", passed
+    line = f"right {right}/{len(rows)} details {held}/{told} wrong language {foreign}"
+    return line, passed
 
 
 def use_result(row, note):
@@ -462,7 +480,7 @@ async def main(argv=None):
     choices = ("facts", "tuned", "wishes", "wishes_tuned", "changes", "recall")
     choices += ("notes", "notes_tuned", "many", "many_tuned")
     choices += ("uses", "uses_tuned", "answers", "answers_tuned", "needs")
-    choices += ("needs_tuned",)
+    choices += ("needs_tuned", "lists", "lists_tuned")
     parser.add_argument("what", choices=choices)
     parser.add_argument("--only", help="the ids of some messages, with commas")
     parser.add_argument("-v", action="store_true", help="print the grouping answers")
@@ -480,6 +498,7 @@ async def main(argv=None):
     measures["wishes"] = measure_wishes
     measures["notes"] = measures["notes_tuned"] = measure_notes
     measures["many"] = measures["many_tuned"] = measure_many
+    measures["lists"] = measures["lists_tuned"] = measure_many
     measures["uses"] = measures["uses_tuned"] = measure_uses
     measures["answers"] = measures["answers_tuned"] = measure_answers
     measures["needs"] = measures["needs_tuned"] = measure_needs
