@@ -1323,6 +1323,12 @@ def readable_title(title, *wordings):
         ):
             # "Tạo tệp Excel với các trang tính sau: …" names no subject (live 2027-01-02).
             continue
+        if re.match(
+            r"(?:từ|theo|dựa|với|cho) (?:\w+ ){1,4}?(?:đó|trên|này|vừa rồi)(?!\w)",
+            line.lower(),
+        ):
+            # "Làm tệp Excel từ kết quả đó kèm biểu đồ" (measured 2027-01-02).
+            continue
         if 2 <= len(line.split()) and len(line) <= TITLE_CHARS and not line.isascii():
             return _started(line)
     return title.replace("_", " ")

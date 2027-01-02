@@ -19,6 +19,7 @@ from openpyxl import load_workbook
 from PIL import Image
 from pypdf import PdfReader
 
+from src.application.services.sheet_frame import framed
 from src.infrastructure import office_create
 from src.infrastructure.office_create import (
     OfficeWorker,
@@ -734,3 +735,19 @@ async def test_non_open_mode_unchanged(monkeypatch):
     from src.infrastructure.office_create_worker import read_frames
 
     assert read_frames(io.BytesIO(payload)) == (content, [b"one"])
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+async def test_a_name_wider_than_its_table_is_not_cut():
+    """Measured 2027-01-02: the first line of a wrapped name was cut at the top."""
+    heights = []
+    for title in ("Số học viên theo lớp học buổi tối", "Lớp"):
+        rows = [["Lớp", "Số"], ["A", 25], ["B", 30]]
+        plan = dict(title=title, sheets=[dict(name="Lớp", header=True, rows=rows)])
+        page, _ = framed(plan, "")
+        content, _ = await OfficeWorker().create("xlsx", page)
+        heights.append(
+            load_workbook(io.BytesIO(content))["Lớp"].row_dimensions[1].height
+        )
+    assert heights[0] >= 46 and heights[1] == 26

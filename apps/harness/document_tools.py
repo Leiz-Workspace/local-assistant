@@ -47,6 +47,7 @@ from src.application.services import (
     sheet_names,
     plan_review,
     plan_shape,
+    plan_units,
     plan_wording,
     read_figures,
     template_catalog,
@@ -1152,12 +1153,15 @@ async def write_plan(tools, owner, call, kind, images, chosen=None):
                     decoded, outline, chosen.empty, stated_text(call)
                 )
         if kind == "xlsx":
-            decoded = plan_formulas.mended_formulas(decoded)
+            decoded = plan_formulas.mended_formulas(
+                plan_formulas.within_limits(decoded)
+            )
             if not keeps_typed_results(call):
                 decoded = plan_formulas.with_counted_totals(
                     decoded, given_numbers(owner_request(call))
                 )
             decoded = plan_totals.with_right_totals(decoded)
+            decoded = plan_formulas.without_zero_sums(decoded)
             if last:
                 with contextlib.suppress(AttributeError, KeyError, TypeError):
                     decoded = plan_formulas.without_broken_formulas(decoded)
@@ -1274,6 +1278,12 @@ async def cost_plan(tools, call):
     messages = [*history, dict(role="user", content=task)]
     found = read_data(call)
     outcome, faults = "failed", []
+    # Only what the planner was given: a rate of a file CORE said is not needed is none of
+    # this list's.
+    typed = template_source(call, files=False)
+    source = plan_units.readable(typed)
+    # "Làm tệp Excel từ kết quả đó": the amounts stand in the reply that the user read.
+    shown = "" if cost_sheet.told_amounts(request) else last_reply(call)
     schema = plan_schema(call, cost_sheet.list_schema(request))
     # An answer without the keys of the schema counts as a failure like any other.
     refused = contextlib.suppress(CreationFailure, KeyError, TypeError)
@@ -1290,6 +1300,7 @@ async def cost_plan(tools, call):
                 if not bill["fits"]:
                     outcome = "other_sheet"
                     break
+                bill = plan_units.bill_in_full(bill, f"{typed}\n{shown}", request)
                 bill = cost_sheet.without_repeated_rows(
                     cost_sheet.without_surplus(bill, request)
                 )
@@ -1308,17 +1319,21 @@ async def cost_plan(tools, call):
     )
     if outcome != "built":
         return None
-    # Only what the planner was given: a rate of a file CORE said is not needed is none of
-    # this list's.
-    source = template_source(call, files=False)
     bill = cost_sheet.with_given_numbers(
         cost_sheet.without_own_notes(bill, request, source),
-        given_numbers(source) | cost_sheet.numbers(source),
+        given_numbers(source)
+        | cost_sheet.numbers(source)
+        | plan_units.said_amounts(f"{typed}\n{shown}")
+        | plan_units.said_figures(f"{typed}\n{shown}"),
         request,
         cost_sheet.asked_rates(source),
-        cost_sheet.counts(source) | cost_sheet.numbers(source),
+        # "Lần lượt 10, 15, 20, 120 nghìn một áo": the first three are counts.
+        cost_sheet.counts(source)
+        | cost_sheet.counts(typed)
+        | cost_sheet.numbers(source),
     )
-    if cost_sheet.unpriced(bill, request):
+    bill = plan_units.with_answers(bill, shown)
+    if cost_sheet.unpriced(bill, request) or cost_sheet.unpriced(bill, shown):
         return None
     decoded = map_content(
         "xlsx",
@@ -1640,10 +1655,20 @@ def plan_faults(call, kind, decoded, plan, now=None):
                 + ". Write the whole plan again with the titles of the columns in the first row; "
                 "the first item is then in row 2, and every formula and chart range counts so."
             )
+        repeated = plan_charts.said_over(plan)
+        if repeated:
+            note += (
+                "\n\nHost note: in these sheets of the previous plan every row repeats the "
+                "same figures: "
+                + "; ".join(repeated[:4])
+                + ". Write the whole plan again as a list with one column for the figures, and "
+                "beside each name only the figure that belongs to it."
+            )
         return note, sum(
             map(
                 len,
                 (
+                    repeated,
                     *(faults, empty, unread, typed, bare, unknown, untitled),
                     *(unused, spread, short, blank, rates),
                 ),
@@ -2636,6 +2661,12 @@ def template_source(call, files=True):
     )
 
 
+def last_reply(call):
+    """The text of the last answer of the assistant, or nothing."""
+    replies = [m["content"] for m in call.messages if m["role"] == "assistant"]
+    return replies[-1] if replies else ""
+
+
 def people_source(call, files=True):
     """Every text a person's name may come from: also the earlier replies."""
     replies = [m["content"] for m in call.messages if m["role"] == "assistant"]
@@ -2879,8 +2910,18 @@ async def planned_file(tools, owner, call, kind):
         raise
     if kind == "xlsx" and built is None:
         named = plan_formulas.with_typed_numbers(decoded)
+        named = plan_units.workbook_in_full(
+            named, people_source(call, files=False), owner_request(call)
+        )
+        named = plan_units.with_units_told(named)
+        named = plan_charts.with_right_sources(named)
         named = sheet_frame.with_titles_in_place(named)
         named = sheet_names.with_readable_names(named, owner_request(call))
+        named = plan_charts.with_asked_total(
+            named,
+            owner_request(call),
+            "Total" if cost_sheet.is_english(owner_request(call)) else "Tổng cộng",
+        )
         if plan_formulas.unknown_names(plan):
             named = plan_formulas.without_unread(named)
         checked = plan
@@ -2949,10 +2990,13 @@ async def planned_file(tools, owner, call, kind):
     lines += knowledge.notes(found)
     page, offsets = decoded, {}
     if kind == "xlsx":
-        cells = workbook_lines(call, plan)
+        cells, sheets = workbook_lines(call, plan), len(plan["sheets"])
         decoded, plan, drawn, missing = await chart_files.with_asked_charts(
             tools, call, decoded, plan
         )
+        if len(plan["sheets"]) < sheets:
+            # A sheet went with its chart: no line may speak of its cells.
+            cells = workbook_lines(call, plan)
         lines += missing
         page, offsets = with_page(decoded, owner_request(call), drawn)
         plan = as_in_file(plan, page, offsets)

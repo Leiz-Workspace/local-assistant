@@ -507,18 +507,28 @@ async def ask(inference, kind, question, schema, data):
     return answer
 
 
-def file_question(kinds):
+# Without a file in the conversation "Cho kết quả đó vào file Excel" can only mean a new one. It
+# was taken for a change of a file in 7 of 10 such messages (measured 2027-01-02).
+INTO_FILE = {
+    "into_file": "it asks to put, save, copy, move, type or write something into a file, or to "
+    "get as a file what the conversation holds: a result, an answer, a table, a list, figures, "
+    "such as “cho kết quả đó vào file Excel” or “lưu bảng này thành file Word”",
+}
+
+
+def file_question(kinds, there=True):
     """(question, schema) on the file a message names; ``kinds`` are the ones it names."""
+    meanings = FILE_KINDS if there else {**INTO_FILE, **FILE_KINDS}
     question = (
         "Choose what the user's message to an assistant that can make files is about. "
         "Vietnamese may be typed without accents, and people often leave the verb out.\n"
-        + "\n".join(f"{kind}: {meaning}." for kind, meaning in FILE_KINDS.items())
+        + "\n".join(f"{kind}: {meaning}." for kind, meaning in meanings.items())
         + "\nfiles: the kinds of new file asked for, empty when there is none."
     )
     schema = {
         "type": "object",
         "properties": {
-            "about": {"type": "string", "enum": list(FILE_KINDS)},
+            "about": {"type": "string", "enum": list(meanings)},
             "files": {
                 "type": "array",
                 "items": {"type": "string", "enum": sorted(kinds)},
@@ -531,21 +541,21 @@ def file_question(kinds):
     return question, schema
 
 
-async def wished_files(inference, text, names):
+async def wished_files(inference, text, names, there=True):
     """The creation tools of the new files a message asks for without a word that says so.
 
     Measured 2026-12-29: "excel tổng hợp doanh thu …" got "I can not make an Excel file", since
     the tool is offered only to a message with a verb. ``names``: the tools of the kinds of file
-    the message names, by which CORE is asked.
+    the message names, by which CORE is asked; ``there``: the conversation holds a file.
     """
     kinds = {name.rpartition("_")[2]: name for name in names}
     if not kinds:
         return frozenset()
-    question, schema = file_question(kinds)
+    question, schema = file_question(kinds, there)
     answer = await ask(
         inference, "file", question, schema, {"user_message": text[:MESSAGE_CHARS]}
     )
-    if answer is None or answer["about"] != "new_file":
+    if answer is None or answer["about"] not in ("new_file", *INTO_FILE):
         LOGGER.info("request_intent kind=file wanted=-")
         return frozenset()
     wanted = {kinds[kind] for kind in answer["files"] if kind in kinds}

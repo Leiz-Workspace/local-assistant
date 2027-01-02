@@ -16,6 +16,7 @@ import unicodedata
 from src.application.services.file_claim_guard import fold
 from src.application.services.vietnamese_money import amounts
 from src.application.services.office_plan_contract import (
+    TITLE_CHARS,
     OfficePlanError,
     check_formula,
     column_letters,
@@ -23,6 +24,8 @@ from src.application.services.office_plan_contract import (
 )
 
 NOT_COUNTED = "Chưa tính được"
+# The longest name of a sheet that Excel takes.
+SHEET_CHARS = 31
 # "[@Name]", "[@[Name (đ)]]", "[Name]", "Bảng1[Name]" and "Bảng1[@Name]". A number or a path in
 # the brackets, or a "!" before them, may mean another workbook, so it is no name.
 COLUMN_NAME = re.compile(
@@ -363,6 +366,184 @@ def repeats(formula, row, last):
     return found[1] if found else None
 
 
+def without_chart_columns(sheet):
+    """Take out a column called “Biểu đồ …”: the chart is drawn, no cell can hold it.
+
+    Measured 2027-01-02: such a column said the wages of all three beside each of them.
+    """
+    rows = sheet["rows"]
+    for at in range(len(rows[0]) - 1 if rows else -1, 0, -1):
+        title = fold(str(value_of(rows[0][at]) or "")).strip()
+        body = [row[at] for row in rows[1:] if at < len(row)]
+        if not re.match(r"(?:bieu do|chart)\b", title) or any(map(is_number, body)):
+            continue
+        rest = [
+            formula_of(c) or "" for row in rows for c in (*row[:at], *row[at + 1 :])
+        ]
+        for chart in sheet.get("charts") or ():
+            rest += [str(chart.get("data")), str(chart.get("categories"))]
+        letters = re.findall(r"(?<![A-Za-z])\$?([A-Z]{1,3})(?=\$?\d|:)", " ".join(rest))
+        if all(column_number(one) <= at for one in letters):
+            for row in rows:
+                del row[at : at + 1]
+
+
+def read_from_afar(name, letters, height, others):
+    """Whether another sheet reads this column of the sheet ``name``, or past its last row."""
+    texts = [formula_of(c) or "" for s in others for row in s["rows"] for c in row]
+    for chart in (c for s in others for c in s.get("charts") or ()):
+        texts += [str(chart.get("data")), str(chart.get("categories"))]
+    place = re.compile(
+        # The planner may call the first sheet "Sheet1".
+        rf"(?:{re.escape(name)}|(?:sheet|trang) ?\d+)'?!([A-Z]{{1,3}})(\d*)(?::([A-Z]{{1,3}})(\d*))?",
+        re.IGNORECASE,
+    )
+    for text in texts:
+        for first, start, last, end in place.findall(text.replace("$", "")):
+            if letters in (first.upper(), last.upper()) or (last and not end):
+                return True
+            # "COUNTA('Bảng'!A2:A100)" would count a new row too.
+            if int(end or start or 0) > height:
+                return True
+    return False
+
+
+def with_named_sum(sheet):
+    """A last row that is one sum in the column of the names gets a name, or goes.
+
+    Measured 2027-01-02: "=SUM(D2:D6)" stood as the sixth pupil, and the chart drew it.
+    """
+    rows = sheet["rows"]
+    if len(rows) < 4 or not rows[-1]:
+        return
+    cells, names = rows[-1], [row[0] if row else None for row in rows[:-1]]
+    found = re.fullmatch(
+        r"=SUM\(([A-Z]{1,3})(\d+):\1(\d+)\)",
+        (formula_of(cells[0]) or "").replace("$", ""),
+    )
+    if (
+        not found
+        or any(formula_of(c) or value_of(c) not in (None, "") for c in cells[1:])
+        or not all(
+            type(value_of(name)) is str and not formula_of(name) for name in names
+        )
+        or int(found[3]) >= len(rows)
+    ):
+        return
+    place = column_number(found[1]) - 1
+    if not 0 < place < len(rows[0]):
+        return
+    title, height = fold(str(value_of(rows[0][place]) or "")), len(rows)
+    for chart in sheet.get("charts") or ():
+        for key in ("data", "categories"):
+            # The chart ended with this row.
+            if type(chart.get(key)) is str:
+                ended = rf"(:\$?[A-Z]{{1,3}}\$?){height}$"
+                chart[key] = re.sub(ended, rf"\g<1>{height - 1}", chart[key])
+    if re.search(r"\b(?:trung binh|tb|diem|average|mean)\b", title):
+        # Averages add up to nothing.
+        rows.pop()
+        return
+    total = [None] * max(len(cells), place + 1)
+    total[0], total[place] = "Tổng cộng", cells[0]
+    rows[-1] = total
+
+
+def without_zero_sums(decoded):
+    """The plan without the zeros of a row “Tổng” under a count or the price of one.
+
+    Measured twice 2027-01-02: 0 and 0 stood under the wages of a day and the days. Once the
+    totals are counted, so that no sum is lost.
+    """
+    if type(decoded) is not dict or type(decoded.get("sheets")) is not list:
+        return decoded
+    decoded = copy.deepcopy(decoded)
+    for sheet in decoded["sheets"]:
+        rows = sheet.get("rows") if type(sheet) is dict else None
+        if type(rows) is not list or len(rows) < 3 or not rows[-1]:
+            continue
+        if not all(type(row) is list for row in rows) or not TOTAL_ROW.search(
+            name_of(rows[-1][0])
+        ):
+            continue
+        texts = [(formula_of(cell) or "").replace("$", "") for cell in rows[-2]]
+        products = [
+            re.fullmatch(r"=([A-Z]{1,3})\d+\*([A-Z]{1,3})\d+", text) for text in texts
+        ]
+        for letters in {one for made in products if made for one in made.groups()}:
+            at = column_number(letters) - 1
+            if at and at < len(rows[-1]) and is_number(rows[-1][at]):
+                if value_of(rows[-1][at]) == 0:
+                    rows[-1][at] = None
+    return decoded
+
+
+def with_own_total(rows, row, column, formula):
+    """A share divided by the last part itself where the whole is meant.
+
+    Measured 2027-01-02: "=B2/$B$5" gave class D, the last of four, 100 %.
+    """
+    found = re.fullmatch(
+        r"=([A-Z]{1,2})(\d+)/\$?([A-Z]{1,2})\$?(\d+)((?:\*100%?)?)",
+        formula.replace(" ", ""),
+    )
+    if not found or found[1] != found[3]:
+        return formula
+    header = header_above(rows, row)
+    title = title_of(rows, row, column)
+    # "% giá vốn" names what each row is compared with.
+    if not re.fullmatch(r"(?:ty trong|ty le|phan tram|co cau)?\W*", title) or not title:
+        return formula
+    part, last = column_number(found[1]) - 1, int(found[4])
+    body = rows[header + 1 :] if header is not None else []
+    if (
+        int(found[2]) != row + 1
+        or last != len(rows)
+        or len(body) < 2
+        or not all(part < len(cells) and is_number(cells[part]) for cells in body)
+        # "=B6/B6" of the last row is this same mistake, and a last row "Tổng" is none.
+        or any(TOTAL_ROW.search(name_of(cell)) for cell in rows[-1] if name_of(cell))
+    ):
+        return formula
+    values = [value_of(cells[part]) for cells in body]
+    if values[-1] >= max(values[:-1]):
+        # "Sĩ số lớp" or "Doanh thu" may be the whole; what is less than a part is not.
+        return formula
+    area = f"{found[1]}${header + 2}:{found[1]}${last}"
+    return f"={found[1]}{found[2]}/SUM({area}){found[5]}"
+
+
+def without_copied_total(sheet):
+    """Take out a last column “Tổng” that only says the column before it once more.
+
+    Measured twice 2027-01-02: 25 | 25, 30 | 30, … beside the pupils of each class.
+    """
+    rows = sheet["rows"]
+    last = len(rows[0]) - 1 if rows else 0
+    if last < 2 or len(rows) < 3 or any(len(row) != last + 1 for row in rows):
+        return
+    title = fold(str(value_of(rows[0][last]) or "")).strip()
+    before, own = column_letters(last), column_letters(last + 1)
+    body = [(formula_of(row[last]) or "").replace("$", "") for row in rows[1:]]
+    copied = [text == f"={before}{line}" for line, text in enumerate(body, 2)]
+    # Without a last row that adds up the column before it, this is the only total.
+    summed = (formula_of(rows[-1][last - 1]) or "").replace("$", "")
+    if (
+        title not in ("tong", "tong cong", "total")
+        or not all(copied[:-1])
+        or not re.fullmatch(rf"=SUM\({before}\d+:{before}\d+\)", summed)
+    ):
+        return
+    if not copied[-1] and not re.fullmatch(rf"=SUM\({own}\d+:{own}\d+\)", body[-1]):
+        return
+    rest = [formula_of(cell) or "" for row in rows for cell in row[:last]]
+    for chart in sheet.get("charts") or ():
+        rest += [str(chart.get("data")), str(chart.get("categories"))]
+    if not any(re.search(rf"(?<![A-Z]){own}\$?(?:\d|:)", text) for text in rest):
+        for row in rows:
+            row.pop()
+
+
 def with_total_row(sheet, others=()):
     """Turn a last column "Tổng" that repeats or adds up one before it into a last row.
 
@@ -388,11 +569,16 @@ def with_total_row(sheet, others=()):
     ) or any(re.match(r"=SUM\(", formula_of(c) or "") for c in rows[-1][:-1]):
         return
     last = column_letters(len(rows[0]))
+
+    def read_by(row):
+        """The formula of the last cell, without the name of this very sheet."""
+        text = (formula_of(row[-1]) or "").replace("$", "")
+        return text.replace(f"'{sheet['name']}'!", "").replace(f"{sheet['name']}!", "")
+
     found = [
-        repeats((formula_of(row[-1]) or "").replace("$", ""), place, last)
-        for place, row in enumerate(rows[1:], 2)
+        repeats(read_by(row), place, last) for place, row in enumerate(rows[1:], 2)
     ]
-    same = {(formula_of(row[-1]) or "").replace("$", "") for row in rows[1:]}
+    same = {read_by(row) for row in rows[1:]}
     whole = re.fullmatch(
         rf"=SUM\(([A-Z]{{1,3}})2:(?:\1)(?:{len(rows)})\)", next(iter(same), "")
     )
@@ -416,8 +602,6 @@ def with_total_row(sheet, others=()):
     read = [formula_of(cell) or "" for row in rows for cell in row[:-1]]
     for chart in sheet.get("charts") or ():
         read += [str(chart.get("data")), str(chart.get("categories"))]
-    far = [formula_of(c) or "" for s in others for row in s["rows"] for c in row]
-    far += [str(c.get("data")) for s in others for c in s.get("charts") or ()]
     letters = re.escape(found[0])
     if (
         not 0 < column < len(rows[0]) - 1
@@ -427,7 +611,7 @@ def with_total_row(sheet, others=()):
             for text in read
         )
         or any(re.search(rf"\b{last}\$?\d", text.replace("$", "")) for text in read)
-        or any(sheet["name"] in text for text in far)
+        or read_from_afar(sheet["name"], last, len(rows), others)
     ):
         return
     for row in rows:
@@ -1397,6 +1581,8 @@ BARE_MEAN = re.compile(
     r"=\s*((?:\$?[A-Z]{1,3}\$?\d+\s*\+\s*)+\$?[A-Z]{1,3}\$?\d+)\s*/\s*(\d+)\s*"
 )
 
+BARE_SUM = re.compile(r"=\s*((?:\$?[A-Z]{1,3}\$?\d+\s*\+\s*)+\$?[A-Z]{1,3}\$?\d+)\s*")
+
 
 def as_mean(rows, row, column, formula):
     """An average whose sum has its brackets: "=B4+C4/2" gave 11,5 for the marks 8 and 7.
@@ -1405,12 +1591,103 @@ def as_mean(rows, row, column, formula):
     (live 2027-01-02).
     """
     found = BARE_MEAN.fullmatch(formula)
-    if not found or found[1].count("+") + 1 != int(found[2]):
+    plain = BARE_SUM.fullmatch(formula)
+    if plain:
+        # "=B4+C4" alone gave 15 for the marks 8 and 7 (measured 2027-01-02). Only typed
+        # figures: parts that were divided or weighted before are added up rightly.
+        cells = re.findall(r"([A-Z]{1,3})(\d+)", plain[1].replace("$", ""))
+        places = [
+            (int(line) - 1, column_number(letters) - 1) for letters, line in cells
+        ]
+        if len({*places}) < len(places) or not all(
+            line < len(rows) and at < len(rows[line]) and is_number(rows[line][at])
+            for line, at in places
+        ):
+            return formula
+    elif not found or found[1].count("+") + 1 != int(found[2]):
         return formula
     titled = f"{title_of(rows, row, column)} {row_name(rows[row], column)}"
     if not re.search(r"\b(?:trung binh|binh quan|tb|dtb|average|mean)\b", fold(titled)):
         return formula
+    if plain:
+        # "Nguyễn Trung Bình", "áo cỡ trung bình" and "TB điện" are names.
+        title, name = (
+            fold(title_of(rows, row, column)),
+            fold(row_name(rows[row], column)),
+        )
+        if re.search(r"\b(?:tong|total|sum)\b", fold(titled)) or not (
+            # "Thu nhập bình quân" is a wage and what is paid beside it.
+            re.fullmatch(
+                r"(?:diem )?(?:trung binh|binh quan|tb|dtb|average|mean)"
+                r"(?: (?:chung|mon|cong|cac mon|hoc ky|ca nam|diem)\b.*)?",
+                title.strip(),
+            )
+            or re.match(r"(?:diem )?(?:trung binh|binh quan|dtb|average|mean)\b", name)
+        ):
+            return formula
+        return f"=({plain[1].strip()})/{len(places)}"
     return f"=({found[1].strip()})/{found[2]}"
+
+
+def within_limits(decoded):
+    """The plan with titles that fit: one that is too long, or none at all, cost the file.
+
+    Measured 2027-01-02: both plans were refused for such a text, and no file was made.
+    """
+    if type(decoded) is not dict or type(decoded.get("sheets")) is not list:
+        return decoded
+
+    def line(text, limit):
+        return " ".join(text.split())[:limit].rstrip()
+
+    if type(decoded.get("title")) is str:
+        decoded = {**decoded, "title": line(decoded["title"], TITLE_CHARS)}
+    sheets = []
+    for sheet in decoded["sheets"]:
+        if type(sheet) is dict and type(sheet.get("charts")) is list:
+            charts = [
+                {**chart, "title": line(str(chart.get("title") or ""), TITLE_CHARS)}
+                if type(chart) is dict
+                else chart
+                for chart in sheet["charts"]
+            ]
+            sheet = {**sheet, "charts": charts}
+        sheets.append(sheet)
+    names = [
+        s["name"] for s in sheets if type(s) is dict and type(s.get("name")) is str
+    ]
+    called = {}
+    for name in names:
+        if len(name) <= SHEET_CHARS or name in called:
+            continue
+        short, taken = line(name, SHEET_CHARS), {*names, *called.values()}
+        for number in range(2, 30):
+            if short and short not in taken:
+                break
+            # "… tháng 1" and "… tháng 2" begin alike.
+            short = f"{line(name, SHEET_CHARS - 5)} ({number})"
+        called[name] = short
+
+    def renamed(part):
+        """The same plan part, its formulas and ranges under the new names."""
+        if type(part) is dict:
+            return {key: renamed(value) for key, value in part.items()}
+        if type(part) is list:
+            return [renamed(value) for value in part]
+        if type(part) is str and "!" in part:
+            for name, short in called.items():
+                part = part.replace(f"'{name}'!", f"'{short}'!")
+                part = part.replace(f"{name}!", f"'{short}'!")
+        return part
+
+    if called:
+        sheets = [
+            {**renamed(s), "name": called.get(s.get("name"), s.get("name"))}
+            if type(s) is dict
+            else s
+            for s in sheets
+        ]
+    return {**decoded, "sheets": sheets}
 
 
 def mended_formulas(decoded):
@@ -1460,6 +1737,7 @@ def mended_formulas(decoded):
                 mended["sheets"], places, number, r, text
             ),
             lambda r, c, text, rows=rows: as_share(rows, r, c, text),
+            lambda r, c, text, rows=rows: with_own_total(rows, r, c, text),
             lambda r, c, text, rows=rows: as_mean(rows, r, c, text),
             lambda r, c, text, rows=rows: without_double_terms(rows, text),
         ):
@@ -1473,7 +1751,14 @@ def mended_formulas(decoded):
                         cells[column] = with_formula(cell, better)
         # Once the names of columns are cells: "=SUM([@Tiền])" repeats a cell too.
         with_drawn_parts(sheet)
-        with_total_row(sheet, [s for s in mended["sheets"] if s is not sheet])
+        without_chart_columns(sheet)
+        others = [s for s in mended["sheets"] if s is not sheet]
+        if rows and not read_from_afar(
+            sheet["name"], column_letters(len(rows[0]) or 1), len(rows), others
+        ):
+            without_copied_total(sheet)
+        with_named_sum(sheet)
+        with_total_row(sheet, others)
         without_summed_growth(rows)
         without_first_growth(rows)
         without_wordy_charts(sheet)

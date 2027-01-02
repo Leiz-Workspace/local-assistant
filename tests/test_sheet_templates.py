@@ -1483,6 +1483,16 @@ def test_marks_the_table_can_not_average_leave_the_template():
     assert sheet_templates.idle(template, values, "có điểm trung bình", None)
     names = dict(sheets={sheet["id"]: dict(inputs={}, rows=[dict(ten="An")])})
     assert not sheet_templates.idle(template, names, "có điểm trung bình", None)
+    # The marks were said, and the table took the names alone.
+    assert sheet_templates.idle(
+        template, names, "An toán 8 văn 7, có điểm trung bình", None
+    )
+    for later in (
+        "bảng điểm lớp 10A1 học kỳ 1 năm học 2026-2027, có cột trung bình để tôi điền",
+        "điểm trung bình, học phí 5 triệu 500, gọi 0912345678 trước ngày 12/1/2027",
+        "điểm trung bình, gọi 0912 345 678",
+    ):
+        assert not sheet_templates.idle(template, names, later, None)
     marks[0] |= dict(gk=8, ck=9)
     assert not sheet_templates.idle(template, values, "có điểm trung bình", None)
 
@@ -2484,3 +2494,159 @@ def test_the_wage_of_a_day_is_no_wage_of_a_month():
         values["sheets"]["bl"]["rows"] = [{"ten": "Hoa"}]
         assert check(template, values, "Hoa lương ngày 300 nghìn") is wrong
         assert not check(template, values, "lương tháng 9 triệu, tính lương ngày")
+
+
+def test_used_units_are_no_old_reading():
+    """Live 2027-01-02: 120 units stood as the old reading, and nobody had anything to pay."""
+    template = LIBRARY["tien-phong-tro"]
+    (sheet,) = [s for s in template["sheets"] if s["name"] == "Phòng trọ"]
+    titles = {column["title"]: column["key"] for column in sheet["columns"]}
+    old = titles["Điện cũ"]
+    new = next(key for title, key in titles.items() if title.startswith("Điện mới"))
+    price = next(i["key"] for i in sheet["inputs"] if "Giá điện" in str(i.values()))
+
+    def held(**row):
+        parts = {s["id"]: dict(inputs={}, rows=[]) for s in template["sheets"]}
+        name = {titles["Phòng"]: "Phòng 1"}
+        parts[sheet["id"]] = dict(inputs={price: 3500}, rows=[{**name, **row}])
+        return dict(sheets=parts)
+
+    said = "Phòng 1 dùng 120 số, mỗi số 3.500 đồng"
+
+    def moved(source, **row):
+        values = held(**row)
+        sheet_templates.with_use_in_place(template, values, source)
+        (found,) = values["sheets"][sheet["id"]]["rows"]
+        return {key: found[key] for key in (old, new) if key in found}
+
+    assert moved(said, **{old: 120}) == {new: 120}
+    assert moved(said, **{new: 120}) == {new: 120}
+    both = {old: 1000, new: 1120}
+    assert moved(said, **both) == both
+    for later in (
+        "điện cũ phòng 1 là 120, tháng này dùng bao nhiêu ghi sau",
+        "công tơ hiện tại phòng 1 là 120, cuối tháng ghi số mới",
+        "dùng thu tiền trọ tháng 1, phòng 1 số cũ 120, số mới tôi tự điền",
+        "hết tháng tôi nhập, số tháng trước: phòng 1 120 số",
+    ):
+        assert moved(later, **{old: 120}) == {old: 120}
+
+
+def test_the_best_one_is_no_product():
+    columns = [
+        dict(key="ten", title="Món"),
+        dict(key="gia", title="Giá", kind="money"),
+        dict(key="note", title="Ghi chú"),
+    ]
+    template = dict(sheets=[dict(id="d", columns=columns)])
+
+    def rows(*named):
+        return dict(sheets=dict(d=dict(inputs={}, rows=[dict(r) for r in named])))
+
+    best, dish = dict(ten="Cao nhất"), dict(ten="Phở", gia=45000)
+    assert sheet_templates.result_rows(template, rows(dish, best))
+    for name in ("Nho Nhật", "Nguyễn Cao Nhật"):
+        # Accents tell a name from "nhất".
+        assert not sheet_templates.result_rows(template, rows(dish, dict(ten=name)))
+    noted = dict(dish, note="Rẻ nhất")
+    assert not sheet_templates.result_rows(template, rows(noted, dish))
+
+
+@pytest.mark.parametrize(
+    ("words", "request_", "back"),
+    [
+        ("kết quả", "Làm tệp Excel từ kết quả đó", True),
+        ("kết quả đó", "Làm tệp Excel từ kết quả đó", True),
+        ("nhiệt độ", "bảng theo dõi có cột nhiệt độ", False),
+        ("giá", "có cột giá trên một kg", False),
+        ("biển số", "thêm cột biển số này vào", False),
+    ],
+)
+def test_what_is_there_already_is_no_column(words, request_, back):
+    assert sheet_files.refers_back(words, request_) is back
+
+
+def test_a_firm_is_no_goods_of_itself():
+    """Measured 2027-01-02: three firms were the suppliers and their goods."""
+    sheet = dict(id="s", columns=[dict(key="ten", title="Mặt hàng")])
+    firms = dict(a="Hãng A", b="Hãng B")
+
+    def held(*names):
+        rows = [dict(ten=name, gia=5) for name in names]
+        return dict(sheets=dict(s=dict(inputs=firms, rows=rows)))
+
+    template = dict(sheets=[sheet])
+    assert sheet_templates.named_twice(template, held("Hãng A", "Hãng B"))
+    assert not sheet_templates.named_twice(template, held("Giấy", "Hãng B"))
+    # A shop that sells one thing writes it every day.
+    assert not sheet_templates.named_twice(template, held("Hãng A", "Hãng A"))
+
+
+def test_a_wish_for_a_column_is_no_fact():
+    template = LIBRARY["tien-phong-tro"]
+    for text, same in (
+        ("số tiền từng phòng phải trả", True),
+        ("phải trả trước ngày 5", False),
+        ("khu trọ Hoa Mai", False),
+    ):
+        assert sheet_templates.names_a_result(template, text) is same
+    wish = "ai còn nợ quá Tết thì tính thêm lãi"
+    assert sheet_templates.names_a_result(template, wish, "Làm Excel từ kết quả đó")
+    assert not sheet_templates.names_a_result(template, wish, f"Làm Excel, {wish}")
+
+
+def test_short_amounts_of_the_reply_may_not_go_missing():
+    """Measured 2027-01-02: four people were listed, and nobody had paid anything."""
+    template = LIBRARY["chia-tien-nhom"]
+    (sheet,) = template["sheets"]
+    titles = {column["title"]: column["key"] for column in sheet["columns"]}
+    reply = "1,2 triệu (An) + 800 nghìn (Bình) + 400 nghìn (Chi) = 2.400.000 đồng"
+
+    def held(*paid):
+        rows = [
+            {titles["Họ và tên"]: name}
+            | ({titles["Đã trả trước"]: each} if each else {})
+            for name, each in zip(("An", "Bình", "Chi"), paid)
+        ]
+        return dict(sheets={sheet["id"]: dict(inputs={}, rows=rows)})
+
+    today = date(2027, 1, 2)
+    assert sheet_files.reply_left_out(template, held(0, 0, 0), reply, today)
+    given = held(1_200_000, 800_000, 400_000)
+    assert not sheet_files.reply_left_out(template, given, reply, today)
+
+
+def test_a_sale_called_total_is_no_sale():
+    """Measured 2027-01-02: a day and the word "Tổng" stood as a fourth sale."""
+    columns = [
+        dict(key="ngay", kind="date"),
+        dict(key="hang"),
+        dict(key="sl", kind="number"),
+    ]
+    rows = [dict(ngay=1, hang=name, sl=n) for name, n in (("Trà", 60), ("Cà phê", 45))]
+    last = dict(ngay=1, hang="Tổng", sl=None)
+    assert sheet_templates.without_sum_row([*rows, last], columns) == rows
+    other = dict(ngay=None, hang="Sinh tố", sl=None)
+    assert sheet_templates.without_sum_row([*rows, other], columns) == [*rows, other]
+
+
+def test_a_table_that_works_nothing_out_is_no_place_for_a_result():
+    """Measured 2027-01-02: what four friends had paid stood as wages in a table of bonuses."""
+    template = sheet_templates.library()["thuong-tet"]
+    (sheet,) = template["sheets"]
+    money = next(c["key"] for c in sheet["columns"] if c["title"] == "Mức lương")
+    name = next(c["key"] for c in sheet["columns"] if c["title"] == "Họ và tên")
+    rows = [{name: "An", money: 1_200_000}, {name: "Bình", money: 800_000}]
+    values = dict(sheets={sheet["id"]: dict(inputs={}, rows=rows)})
+    assert sheet_templates.nothing_comes_out(template, values, None)
+    # "Lương tôi tự điền sau": without money the table waits for it.
+    waiting = dict(sheets={sheet["id"]: dict(inputs={}, rows=[{name: "An"}])})
+    assert not sheet_templates.nothing_comes_out(template, waiting, None)
+    sales = sheet_templates.library()["doanh-thu-san-pham"]
+    (sheet,) = sales["sheets"]
+    keys = {c["title"]: c["key"] for c in sheet["columns"]}
+    rows = [
+        {keys["Sản phẩm"]: "Phở", keys["Số lượng bán"]: 140, keys["Giá bán"]: 45_000}
+    ]
+    values = dict(sheets={sheet["id"]: dict(inputs={}, rows=rows)})
+    assert not sheet_templates.nothing_comes_out(sales, values, None)

@@ -560,6 +560,11 @@ def test_a_formula_reads_the_column_its_label_names(label, formula, expected):
         ("Marketing Plan 2027", "Lập file Excel kế hoạch marketing năm 2027", None),
         ("Bang Luong Cong Ty", "Tạo file Excel tên Bang Luong Cong Ty, có lương", None),
         ("Bang luong thang 12", "Lap bang luong thang 12", None),
+        (
+            "Tong tien thue xe tung hang",
+            "Làm tệp Excel từ kết quả đó kèm biểu đồ cột tổng tiền từng hãng",
+            None,
+        ),
     ],
 )
 def test_a_title_that_lost_its_accents_is_taken_from_the_request(title, said, right):

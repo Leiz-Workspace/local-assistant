@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 
-from apps.harness import document_tools, knowledge, sheet_files
+from apps.harness import chart_files, document_tools, knowledge, sheet_files
 from apps.harness.chat_tools import ToolCall
 from src.application.services import plan_charts, sheet_charts
 from src.application.services.office_plan_contract import validate_plan
@@ -722,3 +722,524 @@ def test_quarters_side_by_side_are_figures():
     ]
     _, held = held_by(book(rows))
     assert {label.split(" › ")[-1] for label in held["values"]} == {*rows[0][1:]}
+
+
+def wages(chart="Biểu đồ"):
+    """The plan of 2027-01-02: a second sheet copied the table and drew the wrong columns."""
+    titles = ["Tên nhân viên", "Lương ngày", "Số ngày làm", "Tổng lương"]
+    people = [("Mai", 320_000, 25), ("Dũng", 360_000, 23), ("Hạnh", 290_000, 26)]
+    rows = [[*one, {"formula": f"=B{n}*C{n}"}] for n, one in enumerate(people, 2)]
+    plan = book([titles, *rows, ["Tổng cộng", None, None, "=SUM(D2:D4)"]], "Bảng lương")
+    drawn_ = dict(type="column", data="B1:C4", categories="A2:A4")
+    copied = [[*one, one[1] * one[2]] for one in people]
+    plan["sheets"].append(
+        dict(name=chart, header=True, rows=[titles, *copied], charts=[drawn_])
+    )
+    return plan
+
+
+WAGES = "Lập bảng lương Excel, tổng quỹ lương, kèm biểu đồ cột lương từng người"
+
+
+def test_wages_of_a_day_are_not_the_wages():
+    plan = wages()
+    found, held = held_by(plan)
+    for request in (WAGES, WAGES + " nhé", "Bảng lương kèm biểu đồ cột"):
+        assert plan_charts.misses(found, held, plan, request)
+    for request in ("biểu đồ cột lương ngày", "biểu đồ số ngày làm"):
+        assert not plan_charts.misses(found, held, plan, request)
+    plan["sheets"][1]["charts"][0]["data"] = "D1:D4"
+    assert not plan_charts.misses(found, held, plan, WAGES)
+
+
+def test_a_count_is_no_wage():
+    """Without its marks "số lượng" ends like "lương"."""
+    assert not sheet_charts.sum_is_told("Bảng › Tổng lương", "biểu đồ số lượng")
+    assert sheet_charts.sum_is_told("Bảng › Tổng lương", "biểu đồ lương từng người")
+    assert sheet_charts.sum_is_told("Bảng › Tổng doanh thu", "bieu do doanh thu")
+
+
+def test_the_copied_sheet_goes_with_its_chart():
+    plan = wages()
+    found, _ = held_by(plan)
+    bare, kept = plan_charts.without_copies(plan, found)
+    assert [sheet["name"] for sheet in bare["sheets"]] == ["Bảng lương"]
+    assert [table["sheet"] for table in kept] == ["Bảng lương"]
+    # A sheet with a name of its own, or one a formula reads, stays.
+    plan = wages("Tháng 12")
+    assert plan_charts.without_copies(plan, held_by(plan)[0])[0] == plan
+    plan = wages()
+    plan["sheets"][0]["rows"][1][3] = {"formula": "='Biểu đồ'!B2*C2"}
+    assert plan_charts.without_copies(plan, held_by(plan)[0])[0] == plan
+
+
+def test_a_right_chart_is_left_alone():
+    """A tax is no result of the amount it is taken of, and a price may be what is meant."""
+    titles = ["Món", "Số lượng", "Đơn giá", "Thành tiền", "Thuế VAT"]
+    rows = [
+        [name, 5, 9, {"formula": f"=B{n}*C{n}"}, {"formula": f"=D{n}*8%"}]
+        for n, name in enumerate(("Phở", "Bún"), 2)
+    ]
+    plan = book([titles, *rows])
+    for data, request in (
+        ("D1:D3", "bảng bán hàng có cột thuế VAT 8%, kèm biểu đồ cột"),
+        ("C1:C3", "kèm biểu đồ cột so sánh giá bán từng món"),
+        ("B1:B3", "kèm biểu đồ cột số suất bán được"),
+    ):
+        plan["sheets"][0]["charts"] = [
+            dict(type="column", data=data, categories="A2:A3")
+        ]
+        found, held = held_by(plan)
+        assert not plan_charts.misses(found, held, plan, request), request
+
+
+def test_a_summary_is_no_copy():
+    """One row for each dish, from the rows of every day."""
+    titles = ["Món", "Số lượng", "Doanh thu"]
+    days = [["Phở", 5, 50], ["Bún", 4, 40], ["Phở", 6, 60], ["Bún", 2, 20]]
+    plan = book([titles, *days], "Bán hàng")
+    summary = [
+        [
+            name,
+            *(
+                {"formula": f"=SUMIF('Bán hàng'!A:A,A{n},'Bán hàng'!{c}:{c})"}
+                for c in "BC"
+            ),
+        ]
+        for n, name in enumerate(("Phở", "Bún"), 2)
+    ]
+    plan["sheets"].append(
+        dict(name="Biểu đồ doanh thu", header=True, rows=[titles, *summary])
+    )
+    assert plan_charts.without_copies(plan, held_by(plan)[0])[0] == plan
+
+
+@pytest.mark.parametrize(
+    ("request_", "apart"),
+    [
+        ("Lập file Excel 2 sheets: bảng lương và biểu đồ cột", True),
+        ("có worksheet riêng vẽ biểu đồ", True),
+        ("biểu đồ nằm ở trang riêng", True),
+        ("bảng lương thợ trang trí, kèm biểu đồ cột", False),
+    ],
+)
+def test_a_sheet_of_its_own_for_the_chart(request_, apart):
+    assert bool(chart_files.APART.search(chart_files.fold(request_))) is apart
+
+
+def test_a_chart_of_names_is_drawn_again():
+    plan = wages()
+    plan["sheets"] = plan["sheets"][:1]
+    plan["sheets"][0]["rows"][0][3] = "Tổng lương (nghìn)"
+    plan["sheets"][0]["charts"] = [
+        dict(type="column", data="A3:A4", categories="A3:A4")
+    ]
+    found, held = held_by(plan)
+    assert plan_charts.misses(found, held, plan, "kèm biểu đồ cột")
+    label = "Bảng › Tổng lương (nghìn)"
+    assert sheet_charts.sum_is_told(label, "biểu đồ cột lương từng người")
+
+
+def test_what_a_count_and_a_price_come_to_is_drawn():
+    """Measured 2027-01-02: cups beside prices, and not the sales."""
+    titles = ["Món", "Số lượng", "Đơn giá", "Thành tiền"]
+    rows = [
+        [name, 140, 45_000, {"formula": f"=B{n}*C{n}"}]
+        for n, name in enumerate(("Phở", "Bún"), 2)
+    ]
+    _, held = held_by(book([titles, *rows]))
+    both = ["Bảng › Số lượng", "Bảng › Đơn giá"]
+    answer = dict(charts=[dict(type="column", names="Bảng › Món", values=both)])
+
+    def shown(request):
+        return sheet_charts.as_told(answer, request, held)["charts"][0]["values"]
+
+    assert shown("có dòng tổng và biểu đồ cột") == ["Bảng › Thành tiền"]
+    assert shown("biểu đồ cột số lượng và đơn giá") == both
+
+
+def test_the_sum_asked_for_is_the_last_row():
+    plan = wages()
+    plan["sheets"] = plan["sheets"][:1]
+    rows = plan["sheets"][0]["rows"]
+    rows.pop()
+    found = plan_charts.with_asked_total(plan, "Tính lương, tổng quỹ lương")
+    last = found["sheets"][0]["rows"][-1]
+    assert last[0]["value"] == "Tổng cộng" and last[3]["formula"] == "=SUM(D2:D4)"
+    assert validate_plan("xlsx", found) and len(rows) == 4
+    assert plan_charts.with_asked_total(found, "tổng quỹ lương") is found
+    for other in ("Bảng lương tổng hợp", "Bảng lương của tổng công ty", "Bảng lương"):
+        assert plan_charts.with_asked_total(plan, other) is plan
+
+
+def goods(*more, price="Đơn giá", result="Thành tiền"):
+    rows = [
+        [name, 140, 45_000, {"formula": f"=B{n}*C{n}"}, *(f(n) for _, f in more)]
+        for n, name in enumerate(("Phở", "Bún", "Cơm"), 2)
+    ]
+    titles = ["Món", "Số lượng", price, result, *(title for title, _ in more)]
+    return book([titles, *rows])
+
+
+@pytest.mark.parametrize(
+    "request_",
+    [
+        "thể hiện số lượng bán của từng món bằng biểu đồ cột",
+        "an Excel file with a column chart of cups sold",
+        "kèm biểu đồ cột món bán chạy nhất",
+    ],
+)
+def test_a_count_named_in_any_way_stays_on_the_chart(request_):
+    plan = goods()
+    plan["sheets"][0]["charts"] = [
+        dict(type="column", data="B2:B4", categories="A2:A4")
+    ]
+    found, held = held_by(plan)
+    assert not plan_charts.misses(found, held, plan, request_)
+    one = ["Bảng › Số lượng"]
+    answer = dict(charts=[dict(type="column", names="Bảng › Món", values=one)])
+    told = sheet_charts.as_told(answer, request_, held)
+    assert told["charts"][0]["values"] == one
+
+
+def test_income_and_costs_stay_together():
+    rows = [[f"Tháng {n}", 9 * n, 4 * n] for n in (1, 2, 3)]
+    _, held = held_by(book([["Tháng", "Tổng thu", "Chi phí"], *rows]))
+    both = ["Bảng › Tổng thu", "Bảng › Chi phí"]
+    answer = dict(charts=[dict(type="column", names="Bảng › Tháng", values=both)])
+    told = sheet_charts.as_told(answer, "kèm biểu đồ cột thu chi từng tháng", held)
+    assert told["charts"][0]["values"] == both
+
+
+@pytest.mark.parametrize(
+    ("plan", "request_"),
+    [
+        (goods(("Hạng", lambda n: {"formula": f"=RANK(D{n},D:D)"})), "tính tổng"),
+        (goods(), "Lập bảng, không cần dòng tổng"),
+        (goods(), "Payroll sheet without a total row"),
+        (goods(), "So sánh báo giá ba nhà, tính tổng tiền của từng bên"),
+        (goods(result="Giá bán"), "bảng giá, có tổng"),
+        (goods(("Thuế", lambda n: {"formula": f"=D{n}*0.1"})), "có dòng tổng"),
+        (
+            book(goods()["sheets"][0]["rows"] + [["Cộng tiền hàng", None, None, 9e6]]),
+            "có dòng tổng",
+        ),
+    ],
+)
+def test_no_sum_where_it_would_be_wrong(plan, request_):
+    assert plan_charts.with_asked_total(plan, request_) is plan
+
+
+def test_a_sum_reaches_what_is_made_of_the_result():
+    """ "Tổng cộng" under the electricity alone was read as the whole rent."""
+    plan = goods(
+        ("Tiền phòng", lambda n: 2_000_000),
+        ("Tổng tiền", lambda n: {"formula": f"=D{n}+E{n}"}),
+    )
+    last = plan_charts.with_asked_total(plan, "có dòng tổng")["sheets"][0]["rows"][-1]
+    assert last[3]["formula"] == "=SUM(D2:D4)" and last[5]["formula"] == "=SUM(F2:F4)"
+    assert last[1] is last[4] is None
+
+
+def test_a_comment_under_a_copied_table_is_kept():
+    plan = wages()
+    found = plan_charts.tables(plan)
+    assert len(plan_charts.without_copies(plan, found)[0]["sheets"]) == 1
+    plan["sheets"][1]["rows"] += [[None], ["Nhận xét: Dũng có lương cao nhất"]]
+    found = plan_charts.tables(plan)
+    assert len(plan_charts.without_copies(plan, found)[0]["sheets"]) == 2
+
+
+def test_a_sheet_for_a_chart_reads_the_column_of_its_title():
+    """Measured twice 2027-01-02: “Tổng lương” of the second sheet read the days."""
+    plan = wages()
+    rows = [["Tên nhân viên", "Tổng lương"]]
+    rows += [[w, {"formula": f"='Bảng lương'!C{n}"}] for n, w in enumerate("ABC", 2)]
+    plan["sheets"][1]["rows"] = rows
+    found = plan_charts.with_right_sources(plan)["sheets"][1]["rows"]
+    assert [row[1]["formula"] for row in found[1:]] == [
+        f"='Bảng lương'!D{n}" for n in (2, 3, 4)
+    ]
+    rows[0][1] = "Công"
+    assert plan_charts.with_right_sources(plan) is plan
+
+
+def test_charts_that_do_not_show_the_wages_are_drawn_again():
+    plan = wages()
+    first = plan["sheets"][0]
+    for data in ("B4:D4", "B2:B4", "B2:D4"):
+        # One person in three columns, and the wage of a day beside the right chart.
+        first["charts"] = [
+            dict(type="column", data=data, categories="A2:A4"),
+            dict(type="column", data="D2:D4", categories="A2:A4"),
+        ]
+        alone = dict(plan, sheets=[first])
+        found, held = held_by(alone)
+        assert plan_charts.misses(found, held, alone, WAGES)
+    first["charts"] = first["charts"][1:]
+    found, held = held_by(dict(plan, sheets=[first]))
+    assert not plan_charts.misses(found, held, dict(plan, sheets=[first]), WAGES)
+
+
+def test_a_sum_is_added_beside_a_sheet_for_the_chart():
+    plan = wages()
+    plan["sheets"][0]["rows"].pop()
+    found = plan_charts.with_asked_total(plan, WAGES)
+    assert found["sheets"][0]["rows"][-1][3]["formula"] == "=SUM(D2:D4)"
+
+
+def test_figures_said_over_in_every_row_are_a_fault():
+    """Measured 2027-01-02: four classes had the pupils of all four."""
+    counts = [25, 30, 18, 22]
+    titles = ["Lớp", *(f"Lớp {name}" for name in "ABCD")]
+    plan = book([titles, *([name, *counts] for name in "ABCD")])
+    assert plan_charts.said_over(plan) == ["Bảng"]
+    plan["sheets"][0]["rows"][2][1] = 26
+    assert plan_charts.said_over(plan) == []
+    same = [["Tên", "Ngày", "Giờ", "Ca"], *([n, 26, 8, 2] for n in ("Mai", "An", "Hà"))]
+    assert plan_charts.said_over(book(same)) == []
+
+
+def test_marks_drawn_over_other_marks_are_drawn_again():
+    """Measured 2027-01-02: the marks of one subject stood over those of another."""
+    titles = ["Tên học sinh", "Toán", "Văn", "Điểm trung bình"]
+    marks = [("An", 8, 7), ("Bình", 6, 9), ("Chi", 9, 8)]
+    rows = [
+        [*one, {"formula": f"=AVERAGE(B{n}:C{n})"}] for n, one in enumerate(marks, 2)
+    ]
+    plan = book([titles, *rows], "Bảng điểm")
+    right = dict(type="column", data="D2:D4", categories="A2:A4")
+    plan["sheets"][0]["charts"] = [dict(right, data="C2:C4", categories="B2:B4"), right]
+    found, held = held_by(plan)
+    request = "bảng điểm có biểu đồ cột điểm trung bình"
+    assert plan_charts.misses(found, held, plan, request)
+    plan["sheets"][0]["charts"] = [right]
+    assert not plan_charts.misses(found, held, plan, request)
+
+
+def test_wages_under_another_name_are_still_the_wages():
+    """Measured 2027-01-02: “Lương thực lĩnh” is what "lương từng người" means."""
+    plan = wages()
+    first = plan["sheets"][0]
+    first["rows"][0] = ["Họ tên", "Lương ngày (đ)", "Số ngày", "Lương thực lĩnh (đ)"]
+    alone = dict(plan, sheets=[first])
+    chart = dict(type="column", categories="A2:A4")
+    first["charts"] = [dict(chart, data="B2:B4"), dict(chart, data="C2:C4")]
+    found, held = held_by(alone)
+    assert plan_charts.misses(found, held, alone, WAGES)
+    first["charts"] = [dict(chart, data="D2:D4")]
+    assert not plan_charts.misses(found, held, alone, WAGES)
+
+
+def test_the_stock_left_is_what_the_next_month_begins_with():
+    """Found by review 2027-01-02: “Tồn đầu” of month 2 was turned to that of month 1."""
+    titles = ["Hàng", "Tồn đầu", "Nhập", "Tồn cuối"]
+    first = [
+        [n, 10, 5, {"formula": f"=B{i}+C{i}"}] for i, n in ((2, "Gạo"), (3, "Muối"))
+    ]
+    after = [
+        [n, {"formula": f"='Tháng 1'!D{i}"}, 7, {"formula": f"=B{i}+C{i}"}]
+        for i, n in ((2, "Gạo"), (3, "Muối"))
+    ]
+    plan = book([titles, *first], "Tháng 1")
+    plan["sheets"].append(dict(name="Tháng 2", header=True, rows=[titles, *after]))
+    assert plan_charts.with_right_sources(plan) is plan
+
+
+def test_a_share_is_no_result_of_a_count_and_a_price():
+    titles = ["Nhân viên", "Chỉ tiêu", "Thực hiện", "Tỷ lệ (%)"]
+    rows = [
+        [n, 100, 81, {"formula": f"=C{i}/B{i}*100"}] for i, n in enumerate("ABC", 2)
+    ]
+    plan = book([titles, *rows])
+    chart = dict(type="column", data="B1:C4", categories="A2:A4")
+    plan["sheets"][0]["charts"] = [chart]
+    found, held = held_by(plan)
+    assert not plan_charts.misses(found, held, plan, "bảng KPI kèm biểu đồ cột")
+    assert plan_charts.with_asked_total(plan, "bảng KPI, tính tổng") is plan
+
+
+def test_right_charts_stay():
+    """Found by review 2027-01-02: a digit in the name of the sheet, and a second chart."""
+    titles = ["Món", "Số lượng", "Đơn giá", "Doanh thu"]
+    rows = [[n, 10, 5000, {"formula": f"=B{i}*C{i}"}] for i, n in enumerate("ABC", 2)]
+    plan = book([titles, *rows], "Bán T12")
+    bars = dict(type="column", data="'Bán T12'!D2:D4", categories="'Bán T12'!A2:A4")
+    plan["sheets"][0]["charts"] = [bars]
+    found, held = held_by(plan)
+    assert not plan_charts.misses(found, held, plan, "kèm biểu đồ cột doanh thu")
+    plan["sheets"][0]["charts"] = [dict(bars, categories="A1:A4")]
+    assert not plan_charts.misses(found, held, plan, "kèm biểu đồ cột doanh thu")
+    plan["sheets"][0]["charts"] = [bars, dict(bars, type="pie", data="B2:B4")]
+    request = "Vẽ biểu đồ cột doanh thu từng món. Thêm một biểu đồ tròn số lượng bán."
+    assert not plan_charts.misses(found, held, plan, request)
+
+
+def test_a_chart_of_the_small_summary_below_stays():
+    titles = ["Khoản chi", "Nhóm", "Số tiền"]
+    rows = [["Gạo", "Ăn", 300], ["Xăng", "Đi lại", 200], ["Rau", "Ăn", 100]]
+    below = [
+        [None],
+        ["Nhóm", "Tổng tiền"],
+        ["Ăn", {"formula": "=SUMIF(B2:B4,A7,C2:C4)"}],
+    ]
+    below.append(["Đi lại", {"formula": "=SUMIF(B2:B4,A8,C2:C4)"}])
+    plan = book([titles, *rows, *below])
+    plan["sheets"][0]["charts"] = [dict(type="pie", data="B7:B8", categories="A7:A8")]
+    found, held = held_by(plan)
+    request = "bảng chi tiêu kèm biểu đồ tròn theo nhóm"
+    assert not plan_charts.misses(found, held, plan, request)
+
+
+def test_the_same_sessions_every_week_are_no_fault():
+    titles = ["Tuần", "Buổi 1", "Buổi 2", "Buổi 3"]
+    rows = [[f"Tuần {n}", 3, 5, 7] for n in (1, 2, 3)]
+    assert plan_charts.said_over(book([titles, *rows])) == []
+
+
+def test_a_result_beside_its_price_and_count_is_drawn_alone():
+    """Measured 2027-01-02: 120 units and 3.500 đồng stood beside 420.000 đồng."""
+    titles = ["Phòng", "Số điện", "Giá", "Tiền phải trả"]
+    rows = [[n, 120, 3500, {"formula": f"=B{i}*C{i}"}] for i, n in enumerate("ABC", 2)]
+    plan = book([titles, *rows])
+    plan["sheets"][0]["charts"] = [
+        dict(type="column", data="B1:D4", categories="A2:A4")
+    ]
+    found, held = held_by(plan)
+    assert plan_charts.misses(found, held, plan, "có tổng và biểu đồ cột")
+
+
+def test_a_chart_of_names_or_of_the_total_is_drawn_anew():
+    """Measured 2027-01-02: the departments were a series of their own, with the total row."""
+    rows = [["Phòng", "Số tiền"], ["Kho", 93], ["Kế toán", 120], ["Kỹ thuật", 77]]
+    rows.append(["Tổng cộng", {"formula": "=SUM(B2:B4)"}])
+    wish = "có dòng tổng cộng và một biểu đồ cột"
+    for data, names, wrong in (
+        ("A2:B5", None, True),
+        ("B2:B5", "A2:A5", True),
+        ("B1:B4", "A2:A4", False),
+    ):
+        plan = book(rows)
+        plan["sheets"][0]["charts"] = [dict(type="column", data=data, categories=names)]
+        found, held = held_by(plan)
+        assert plan_charts.misses(found, held, plan, wish) is wrong, data
+
+
+def test_two_factors_in_one_chart_are_drawn_anew_beside_a_right_one():
+    """Measured 2027-01-02: wage of a day and days on one sheet, the wages on another."""
+    titles = ["Tên", "Lương ngày", "Số ngày", "Lương thực tế"]
+    rows = [[n, 320, 25, {"formula": f"=B{i}*C{i}"}] for i, n in enumerate("ABC", 2)]
+    plan = book([titles, *rows])
+    plan["sheets"][0]["charts"] = [
+        dict(type="column", data="B1:C4", categories="A2:A4"),
+        dict(type="column", data="D1:D4", categories="A2:A4"),
+    ]
+    found, held = held_by(plan)
+    assert plan_charts.misses(found, held, plan, "kèm biểu đồ cột lương từng người")
+
+
+RIGHT_CHARTS = {
+    "quarters side by side": (
+        [["Chi nhánh", "Quý 1", "Quý 2"], ["Hà Nội", 120, 135], ["Đà Nẵng", 80, 85]],
+        [("line", "A2:C3", "B1:C1")],
+        "kèm biểu đồ đường doanh thu theo quý",
+    ),
+    "names in the range and as names": (
+        [["Tháng", "Thu", "Chi"], ["Tháng 1", 50, 40], ["Tháng 2", 55, 42]],
+        [("column", "A1:C3", "A2:A3")],
+        "Bảng thu chi kèm biểu đồ cột",
+    ),
+    "a target beside what was reached": (
+        [["Nhân viên", "Chỉ tiêu", "Thực hiện", "Thưởng"]]
+        + [
+            [n, 100, 90 + i, {"formula": f"=IF(C{i}>=B{i},C{i}*5%,0)"}]
+            for i, n in enumerate(("Mai", "Dũng", "Hạnh"), 2)
+        ],
+        [("column", "B1:C4", "A2:A4")],
+        "Bảng KPI kèm biểu đồ cột",
+    ),
+    "rooms by their numbers": (
+        [["Khách thuê", "Phòng", "Tiền thuê"], ["Mai", 101, 25], ["Dũng", 102, 27]],
+        [("column", "C1:C3", "B2:B3")],
+        "Bảng tiền thuê kèm biểu đồ cột",
+    ),
+    "a cost named total": (
+        [["Khoản", "Tiền"], ["Thuê sân", 5], ["Đồ ăn", 12], ["Tổng vệ sinh", 2]],
+        [("column", "B1:B4", "A2:A4")],
+        "Dự toán kèm biểu đồ cột",
+    ),
+    "the marks that a total adds up": (
+        [["Họ tên", "Toán", "Văn", "Anh", "Tổng điểm"]]
+        + [
+            [n, 8, 7, 6, {"formula": f"=SUM(B{i}:D{i})"}]
+            for i, n in enumerate("ABC", 2)
+        ],
+        [("column", "B1:D4", "A2:A4")],
+        "Làm bảng điểm, kèm biểu đồ cột điểm các môn của từng học sinh",
+    ),
+    "what came in, went out and is left": (
+        [["Mặt hàng", "Nhập", "Xuất", "Tồn cuối", "Đơn giá", "Giá trị tồn"]]
+        + [
+            [n, 9, 4, {"formula": f"=B{i}-C{i}"}, 20, {"formula": f"=D{i}*E{i}"}]
+            for i, n in enumerate(("Gạo", "Muối", "Đường"), 2)
+        ],
+        [("column", "B1:D4", "A2:A4")],
+        "Lập bảng nhập xuất tồn kho 3 mặt hàng, kèm biểu đồ cột",
+    ),
+    "the rates to compare": (
+        [["Ngân hàng", "Số tiền gửi", "Lãi suất", "Tiền lãi"]]
+        + [[n, 100, 0.05, {"formula": f"=B{i}*C{i}"}] for i, n in enumerate("ABC", 2)],
+        [("column", "C1:C4", "A2:A4")],
+        "So sánh lãi suất tiết kiệm của 3 ngân hàng khi gửi 100 triệu, kèm biểu đồ cột",
+    ),
+    "two shapes": (
+        [["Món", "Số lượng", "Đơn giá", "Doanh thu"]]
+        + [[n, 9, 45, {"formula": f"=B{i}*C{i}"}] for i, n in enumerate("ABC", 2)],
+        [("column", "D1:D4", "A2:A4"), ("pie", "B1:B4", "A2:A4")],
+        "Vẽ biểu đồ cột doanh thu từng món. Thêm một hình tròn cho số lượng bán.",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", RIGHT_CHARTS)
+def test_a_right_chart_is_not_drawn_anew(case):
+    """Review 2027-01-02: each of these was thrown away by a rule meant for another fault."""
+    rows, charts, wish = RIGHT_CHARTS[case]
+    plan = book(rows)
+    plan["sheets"][0]["charts"] = [
+        dict(type=kind, data=data, categories=names) for kind, data, names in charts
+    ]
+    found, held = held_by(plan)
+    assert not plan_charts.misses(found, held, plan, wish)
+
+
+@pytest.mark.asyncio
+async def test_a_sheet_goes_with_the_chart_it_was_made_for(monkeypatch):
+    """Measured 2027-01-02: its wrong chart was drawn anew on the table, its title stayed."""
+    rows = [[n, 320, 25, {"formula": f"=B{i}*C{i}"}] for i, n in enumerate("ABC", 2)]
+    plan = book([["Tên", "Lương ngày", "Số ngày", "Tổng lương"], *rows])
+    chart = dict(type="column", data="Bảng!B1:B4", categories="Bảng!A2:A4")
+    plan["sheets"].append(
+        dict(name="Biểu đồ lương", header=False, rows=[["So sánh"]], charts=[chart])
+    )
+    found, held = held_by(plan)
+    (name,) = held["names"]
+    answer = dict(type="column", names=name, values=["Bảng › Tổng lương"])
+
+    class Planner:
+        async def plan(self, messages, **more):
+            return json.dumps(dict(wanted=True, charts=[answer])), None
+
+    monkeypatch.setattr(document_tools, "planner", lambda tools: Planner())
+    wish = "Lập bảng lương, kèm biểu đồ cột lương từng người"
+    call = SimpleNamespace(
+        identifier="t",
+        argument=wish,
+        owner_text=wish,
+        messages=[dict(role="user", content=wish)],
+    )
+    tools = SimpleNamespace(clock=lambda: None)
+    checked = validate_plan("xlsx", plan)
+    shown, _, added, _ = await chart_files.with_asked_charts(tools, call, plan, checked)
+    assert added and [sheet["name"] for sheet in shown["sheets"]] == ["Bảng"]
+    assert [c["data"] for c in shown["sheets"][0]["charts"]] == ["D1:D4"]

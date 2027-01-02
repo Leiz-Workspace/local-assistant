@@ -6,6 +6,7 @@ chart holds no figure of the model. Pure functions: no I/O.
 """
 
 import re
+import unicodedata
 
 from src.application.services.file_claim_guard import fold
 from src.application.services.office_plan_contract import MAX_CHARTS
@@ -290,21 +291,96 @@ def is_told(label, words):
     return bool(title) and f" {' '.join(title)} " in words
 
 
-def as_told(answer, request):
+def sum_is_told(label, request):
+    """Whether the words name what this column sums: "lương từng người" is “Tổng lương”.
+
+    Read with its accents where the user writes them: "số lượng" is no "lương".
+    """
+    # “Tổng lương (nghìn)” names its unit too.
+    title = re.sub(r"\([^()]*\)", " ", label.split(" › ")[-1])
+    title = " ".join(unicodedata.normalize("NFC", title).lower().split())
+    spoken = unicodedata.normalize("NFC", wished(request)).lower()
+    if spoken.isascii():
+        title = fold(title)
+    summed = re.match(r"(?:tổng|tong|total)(?: (?:số|cộng|so|cong))? (.+)", title)
+    after = re.search(r"\b(?:biểu đồ|đồ thị|bieu do|do thi|charts?)\b([^.;]*)", spoken)
+    if not summed or not after:
+        return False
+    thing = " ".join(re.findall(r"\w+", summed[1])[:2])
+    return f" {thing} " in f" {' '.join(re.findall(r'\w+', after[1]))} "
+
+
+def told_among(labels, request):
+    """The columns the user names for the chart, or else the sums of what they name."""
+    words, labels = told_columns(request), [*labels]
+    told = [label for label in labels if is_told(label, words)]
+    return told or [label for label in labels if sum_is_told(label, request)]
+
+
+def may_be_meant(titles, request):
+    """Whether the user may have asked for the figures under these titles.
+
+    “Số lượng bằng biểu đồ cột” names them before the chart, and "a chart of cups sold" names
+    the quantity in other words.
+    """
+    words = told_columns(request)
+    if BY_CHART.search(fold(request)):
+        return True
+    if len(titles) == 1 and words.strip() and not ANY_CHART.fullmatch(words):
+        return True
+    shown = {*re.findall(r"\w+", fold(" ".join(titles)))}
+    return bool(shown & {*re.findall(r"\w+", words)})
+
+
+def with_results(values, held, request):
+    """What a count and a price come to, where only those two were chosen and none was named.
+
+    "Có dòng tổng và biểu đồ cột" drew cups beside prices, not the sales (measured 2027-01-02).
+    """
+    places = [held["values"][value] for value in values if value in held["values"]]
+    titles = [value.split(" › ")[-1] for value in values]
+    if not places or may_be_meant(titles, request):
+        return values
+    home = places[0][0]
+    for label, place in held["values"].items():
+        made = held["factors"].get(place, set())
+        if (
+            place[0] == home
+            and len(made) > 1
+            and all(one[0] == home and one[1] in made for one in places)
+        ):
+            return [label]
+    return values
+
+
+def as_told(answer, request, held=None):
     """The answer with only the columns the user names, where they name some of them.
 
     “Biểu đồ tồn cuối” came with what went in and out as well (live 2027-01-02).
     """
     words, charts = told_columns(request), []
     for chart in answer["charts"]:
-        told = [value for value in chart["values"] if is_told(value, words)]
+        told = told_among(chart["values"], request)
+        if told and held and not any(is_told(label, words) for label in told):
+            # "Biểu đồ thu chi" is no “Tổng thu” alone; the wage of a day is part of the wage.
+            made = {
+                (place[0], at)
+                for place in (held["values"].get(label) for label in told)
+                if place
+                for at in held["factors"].get(place, ())
+            }
+            rest = (held["values"].get(v) for v in chart["values"] if v not in told)
+            told = told if all(place in made for place in rest) else []
         # "Kế hoạch và thực hiện": the second may have another title in the table.
         if len(told) == 1 and re.search(r" (?:va|voi|so sanh|and|versus|vs) ", words):
             told = []
         if told and len(named_things(request)) > len(told):
             # "Lương cơ bản, phụ cấp và thực lĩnh": the first is “Lương tháng” here.
             told = []
-        charts.append({**chart, "values": told or chart["values"]})
+        values = told or chart["values"]
+        if held and not told:
+            values = with_results(values, held, request)
+        charts.append({**chart, "values": values})
     return {**answer, "charts": charts}
 
 

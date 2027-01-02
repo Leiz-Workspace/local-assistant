@@ -21,6 +21,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -721,6 +722,13 @@ def draw_layout(worksheet, sheet):
         )
     for row, height in layout["heights"]:
         worksheet.row_dimensions[row].height = height
+    if layout.get("plain"):
+        # The name of a class list wraps over two narrow columns and was cut at the top.
+        wide = sum(
+            worksheet.column_dimensions[c.column_letter].width for c in worksheet[3]
+        )
+        lines = textwrap.wrap(str(worksheet["A1"].value or ""), max(8, int(wide / 1.8)))
+        worksheet.row_dimensions[1].height = max(26, 20 * len(lines) + 6)
     first, last = layout["header"]
     for row in worksheet.iter_rows(min_row=first, max_row=last):
         for target in row:

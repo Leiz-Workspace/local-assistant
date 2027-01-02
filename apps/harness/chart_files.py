@@ -2,9 +2,11 @@
 
 import contextlib
 import logging
+import re
 
 from apps.harness.core_pool import working
 from src.application.services import cost_sheet, plan_charts, plan_review, sheet_charts
+from src.application.services.file_claim_guard import fold
 from src.application.services.office_plan_contract import (
     MAX_CHARTS,
     OfficePlanError,
@@ -13,6 +15,11 @@ from src.application.services.office_plan_contract import (
 
 LOGGER = logging.getLogger(__name__)
 ASK_SECONDS = 30
+# The user wants the chart on a sheet of its own.
+APART = re.compile(
+    r"\b(?:(?:work)?sheets?|tabs?|(?:\d+|mot|hai) trang"
+    r"|trang (?:tinh|rieng|khac|thu|hai|ba|sau|ben|bieu do|do thi|\d+))\b"
+)
 LINES = {
     "failed": [sheet_charts.NO_ANSWER],
     "no_table": [sheet_charts.NO_PLACE],
@@ -65,6 +72,11 @@ async def with_asked_charts(tools, call, decoded, plan):
     if own and not kinds:
         # The planner knew the wish; the user may still have said that they want no chart.
         held = dict(held, values={})
+    bare = decoded
+    if not own and not APART.search(fold(request)):
+        # A sheet that copies the table for the wrong chart goes with that chart.
+        bare, found = plan_charts.without_copies(decoded, found)
+        held = plan_charts.choices(found, bare)
     outcome, drawn, left = "failed", {}, 0
     # The file is ready: whatever goes wrong here only costs its chart.
     safely = contextlib.suppress(
@@ -93,12 +105,16 @@ async def with_asked_charts(tools, call, decoded, plan):
             outcome = "no_table"
         else:
             room = min(sheet_charts.MOST_DRAWN, MAX_CHARTS - len(own))
-            answer = sheet_charts.as_told(answer, request)
+            answer = sheet_charts.as_told(answer, request, held)
             drawn, left = plan_charts.specs(found, held, answer, room, english)
-            base = decoded if own or not drawn else plan_charts.without_charts(decoded)
+            base = decoded if own or not drawn else plan_charts.without_charts(bare)
             shown = plan_charts.with_charts(base, drawn)
             outcome = "no_place"
-        sheets = validate_plan("xlsx", shown)["sheets"]
+        checked = validate_plan("xlsx", shown)
+        # A sheet "Biểu đồ" may be left with its title alone.
+        if (spared := plan_charts.without_spare_charts(shown, checked)) is not shown:
+            shown, checked = spared, validate_plan("xlsx", spared)
+        sheets = checked["sheets"]
         if drawn:
             outcome = "drawn"
         decoded, plan = shown, {**plan, "sheets": sheets}

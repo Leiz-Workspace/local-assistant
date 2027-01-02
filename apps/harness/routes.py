@@ -4742,7 +4742,15 @@ async def run_agent_registry(
             creation = replace(
                 creation,
                 requested=await request_intent.wished_files(
-                    service.inference, latest_user_text(messages), named
+                    service.inference,
+                    latest_user_text(messages),
+                    named,
+                    there=bool(
+                        file_inputs
+                        or body.attachments
+                        or earlier_files(body)
+                        or getattr(body, "conversation_artifact_ids", None)
+                    ),
                 ),
             )
     # An earlier PDF is not a file to edit: unnamed, it does not keep the text of the chat from

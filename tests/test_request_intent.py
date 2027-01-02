@@ -468,3 +468,17 @@ async def test_a_word_for_drawing_is_asked_about(reply, wants):
         Inference(), "Hạn nộp bản vẽ là khi nào?"
     )
     assert found is wants
+
+
+@pytest.mark.asyncio
+async def test_a_result_put_into_a_file_asks_for_a_new_one():
+    """Measured 2027-01-02: without a file there, "cho kết quả đó vào file Excel" got none."""
+    reader = Reader(dict(about="into_file", files=["xlsx"]))
+    text = "Cho kết quả đó vào file Excel"
+    found = await request_intent.wished_files(reader, text, {XLSX}, there=False)
+    assert found == {XLSX}
+    assert "into_file" in reader.asked[0][1]["properties"]["about"]["enum"]
+    # Beside a file it may mean that file, so the answer is not offered.
+    reader = Reader(dict(about="old_file", files=[]))
+    assert await request_intent.wished_files(reader, text, {XLSX}) == frozenset()
+    assert "into_file" not in reader.asked[0][1]["properties"]["about"]["enum"]

@@ -288,12 +288,21 @@ def told_amounts(text):
     return found
 
 
+def shown_amounts(bill):
+    """The one amount the sheet takes from each item: its price, or else its whole amount."""
+    if bill.get("priced", True):
+        return [
+            i["amount"] if i["price"] is None else i["price"] for i in items_of(bill)
+        ]
+    return [item["amount"] for item in items_of(bill)]
+
+
 def unpriced(bill, request):
     """Whether the amounts the user gave stand with no item.
 
     "Thuê sân 5 triệu, đồ ăn 12 triệu" came as three names with empty cells (live 2027-01-02).
     """
-    if any(i["price"] is not None or i["amount"] is not None for i in items_of(bill)):
+    if any(amount is not None for amount in shown_amounts(bill)):
         return False
     held = {row["amount"] for row in bill["rows"]}
     return len([values for values in told_amounts(request) if not values & held]) > 1
@@ -483,7 +492,7 @@ class Table:
     def __init__(self, titles, amount):
         self.titles, self.rows, self.amount = titles, [list(titles)], amount
         self.letters = column_letters(titles.index(amount) + 1)
-        self.reached, self.items = "", {}
+        self.reached, self.items, self.count = "", {}, 0
 
     def add(self, cells):
         """Write one row; ``cells`` are named by the titles of their columns."""
@@ -547,6 +556,7 @@ def workbook(bill):
         first = len(table.rows) + 1
         for item in section["items"]:
             number += 1
+            table.count = number
             cells = {
                 order: {"value": number, "align": "center"},
                 item_title: item["name"].strip(),
@@ -584,13 +594,45 @@ def workbook(bill):
     }
 
 
+AVERAGE = re.compile(r"\b(?:trung binh|binh quan|average)\b")
+WHOLE = re.compile(r"SUM(\([A-Z]+\d+:[A-Z]+\d+\))")
+ENDS = {"least": "MIN", "most": "MAX"}
+
+
+def as_average(row, item_title):
+    """A total that is called the average or the least of the items, as that.
+
+    "Trung bình mỗi hãng" and "Giá rẻ nhất" stood beside the sum of the three (measured
+    2027-01-02). "Tổng chi phí trung bình mỗi tháng" and "cần ít nhất" are sums.
+    """
+    label = fold(row["label"]).strip()
+    if row["kind"] not in SHOWN or re.search(r"\btong\b", label):
+        return row
+    words = {*re.findall(r"\w+", fold(item_title))} | {"khoan", "muc", "mon", "item"}
+    each = re.search(r"\bmoi (?:mot )?(\w+)", label)
+    if AVERAGE.search(label) and each and each[1] in words:
+        return {**row, "kind": "average"}
+    if re.fullmatch(r"(?:\w+ )?(?:re|thap) nhat", label):
+        return {**row, "kind": "least"}
+    if re.fullmatch(r"(?:\w+ )?(?:dat|cao) nhat", label):
+        return {**row, "kind": "most"}
+    return row
+
+
 def write_summary(table, rows, words, outlay=""):
     """The rows under the list: each percentage is of the amount reached above it.
 
     ``outlay`` is the spending of a fund: what is added to it lessens what is left.
     """
-    rows = list(rows)
-    last = [place for place, row in enumerate(rows) if row["kind"] != "per_unit"][-1:]
+    table.whole = table.reached
+    if all(row["kind"] in SHOWN for row in rows) and WHOLE.fullmatch(table.whole):
+        # Beside a tax or a discount such a row may be anything.
+        rows = [as_average(row, table.titles[1]) for row in rows]
+    last = [
+        place
+        for place, row in enumerate(rows)
+        if row["kind"] not in ("per_unit", "average", *ENDS)
+    ][-1:]
     if last and rows[last[0]]["kind"] not in SHOWN:
         label = words[10] if rows[last[0]]["kind"] == "already_paid" else words[9]
         rows.insert(last[0] + 1, dict(kind="total", label=label))
@@ -604,6 +646,12 @@ def write_summary(table, rows, words, outlay=""):
     ]
     for row in rows:
         kind, label = row["kind"], row["label"].strip()
+        if kind == "average":
+            table.line(label, money(f"{table.base()}/{table.count}"))
+            continue
+        if kind in ENDS:
+            table.line(label, money(ENDS[kind] + WHOLE.fullmatch(table.whole)[1]))
+            continue
         if kind in SHOWN:
             table.line(label, money(table.reached, bold=True), bold=True)
             table.reached = table.cell()
