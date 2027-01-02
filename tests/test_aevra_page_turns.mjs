@@ -422,10 +422,10 @@ test("a waiting message goes when the answer before it ends behind an open panel
   await page.send("tổng?");
   page.act("refresh").click();
   await page.settle();
-  await page.go("#/panel/runs");
+  await page.go("#/panel/artifacts");
   answer.go();
   await finish(page, 300);
-  assert.deepEqual([sent(page), page.hash()], [["q1", "tổng?"], "#/panel/runs"]);
+  assert.deepEqual([sent(page), page.hash()], [["q1", "tổng?"], "#/panel/artifacts"]);
 });
 
 test("the clip form stays open with its values while the chat is busy", async () => {

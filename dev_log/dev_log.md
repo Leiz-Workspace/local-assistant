@@ -10722,3 +10722,11 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Đo với unrestricted thật:** 24/24 câu ra tệp, 22/22 câu xin biểu đồ có biểu đồ, một biểu đồ trống (đã sửa). Đo lại bảy câu: sáu câu đạt, một câu mất tệp vì biểu đồ sai cú pháp (đã sửa). Chạy lại bốn câu: đều ra tệp có biểu đồ, một bảng lương sai số (đã sửa). Ba lượt bảng lương trên bản cuối: số đúng cả ba, biểu đồ vẽ đúng cột một lượt. Chi tiết và phần model còn sai nằm trong ADR.
 - **Test:** mọi test có liên quan, 10.852 đạt, 5 bỏ qua.
 - **Chưa làm:** chưa nạp vào app chính, chưa đo trên core.
+
+## 2027-01-02 — Trang Artifacts thay cho Runs / Jobs
+
+- **Lý do:** ô "Tạo run" không gửi kèm công cụ đọc tệp và bắt dán UUID của workspace. Thử trên web với unrestricted, câu ví dụ ghi sẵn trên ô ("Giải thích cấu trúc module apps/harness") ra một cấu trúc giả định, không đúng với mã. Chủ dự án chọn bỏ cả trang và thay bằng trang xem tệp.
+- **Trang Artifacts:** liệt kê mọi tệp Aevra đã tạo trong hội thoại đang mở, mới nhất ở trên, kể cả tệp của phiên bản câu trả lời khác. Dùng lại các nút tải, xem trước, sửa ảnh, ảnh thu nhỏ và trình phát của khung chat. Tệp mới hiện ngay khi trang đang mở; tệp máy chủ không còn giữ được ghi rõ và không có nút.
+- **Bỏ trang Runs / Jobs:** địa chỉ cũ `#/panel/runs` mở Artifacts. Video đã xong mà không gắn được vào câu trả lời nay có nút tải ngay tại tin nhắn, vì trước đó chỉ tải được ở trang này.
+- **Không đổi:** API `/runs`, `/generations` và lệnh `aevra runs`.
+- **Chưa làm:** chưa nạp vào app chính.

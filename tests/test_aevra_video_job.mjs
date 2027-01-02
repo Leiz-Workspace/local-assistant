@@ -277,6 +277,7 @@ test("an ended job says why and offers another try; a stored clip needs no line"
   const line = (record, options) => videoLine({ id: JOB, ...record }, { shared: ERRORS, ...options });
   assert.equal(line({ state: "succeeded" }, { stored: true }), null);
   assert.match(line({ state: "succeeded" }).text, /không gắn được/);
+  assert.deepEqual([line({ state: "succeeded" }).download, line({ state: "failed", code: "video_busy" }).download], [true, false]);
   assert.match(line({ state: "failed", code: "video_vram_insufficient" }).text, /GPU hết bộ nhớ/);
   assert.match(line({ state: "failed", code: "approval_expired" }).text, /hết hạn/);
   assert.match(line({ state: "cancelled", code: "approval_rejected" }).text, /từ chối/);

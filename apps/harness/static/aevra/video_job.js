@@ -486,16 +486,16 @@ export function applyVideo(message, view, attach) {
 }
 
 /**
- * The live line of one video message: {text, tone, running, review, hostOnly, cancel, retry, check}, or
+ * The live line of one video message: {text, tone, running, review, hostOnly, cancel, retry, check, download}, or
  * null once the clip is in the answer. `local` is whether this browser runs on the host itself.
  */
 export function videoLine(record, { local = true, stored = false, shared = {} } = {}) {
   if (!record || !Object.hasOwn(STATE_TEXT, record.state)) return null;
-  const line = { text: STATE_TEXT[record.state], tone: "running", running: true, review: false, hostOnly: false, cancel: false, retry: false, check: false };
+  const line = { text: STATE_TEXT[record.state], tone: "running", running: true, review: false, hostOnly: false, cancel: false, retry: false, check: false, download: false };
   if (videoDone(record)) {
     if (record.state === "succeeded" && stored) return null;
     Object.assign(line, { running: false, retry: true, tone: record.state === "cancelled" ? "muted" : "error" });
-    if (record.state === "succeeded") line.text = "Video đã xong nhưng không gắn được vào hội thoại này. Hãy tải nó ở mục Runs / Jobs.";
+    if (record.state === "succeeded") Object.assign(line, { text: "Video đã xong nhưng không gắn được vào hội thoại này. Hãy tải nó về ngay, vì máy chủ không giữ nó lâu.", download: true });
     else if (record.state === "cancelled") line.text = Object.hasOwn(VIDEO_ERRORS, record.code ?? "") ? VIDEO_ERRORS[record.code] : STATE_TEXT.cancelled;
     else line.text = `${STATE_TEXT[record.state]} ${videoErrorText(record.code, shared)}`;
     return line;

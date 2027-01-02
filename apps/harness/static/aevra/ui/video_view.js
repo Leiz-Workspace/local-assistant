@@ -1,5 +1,5 @@
 /** The video form and the live line of a video message (ADR-227 §17); texts and rules live in video_job.js. */
-import { ERRORS, describe, uploadAttachment } from "../api.js";
+import { API, ERRORS, describe, uploadAttachment } from "../api.js";
 import { CONSENT_TEXT, EDIT_MEDIA, PROMPT_CHARS } from "../image_edit.js";
 import { safeUploadName } from "../limits.js";
 import { HOST_ONLY_TEXT, MAX_PICTURE_BYTES, MUSIC_CHARS, VIDEO_ERRORS, VIDEO_TOOL, clipMinutes, clipShots, firstFramePictures, longestClip, sizeLabel, videoErrorText, videoLine } from "../video_job.js";
@@ -236,6 +236,8 @@ export function videoCard(message, { local = true, blocked = false, onReview, on
   const actions = [
     line.review ? button("video-review", "Xem và duyệt", () => onReview(record.gpuJobId), { class: "primary" }) : null,
     line.check ? button("video-check", "Kiểm tra lại", () => onCheck()) : null,
+    // The only way to a finished clip that could not join the answer.
+    line.download && record.id ? h("a", { class: "button secondary", href: `${API}/generations/${encodeURIComponent(record.id)}/artifact`, download: "", dataset: { act: "video-download" }, text: "Tải video về" }) : null,
     line.retry ? button("video-retry", "Tạo lại", () => onRetry(message.id), { disabled: blocked }) : null,
     line.cancel ? button("video-cancel", "Hủy", () => onCancel(message.id), { class: "danger" }) : null,
   ].filter(Boolean);

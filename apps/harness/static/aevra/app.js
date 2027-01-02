@@ -23,8 +23,9 @@ import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
 import { announce, confirmDialog, dialog, dialogChoice, h, hasOpenDialog, icon, menu, promptDialog, toast } from "./ui/dom.js";
 import { CONSENT_TEXT as EDIT_CONSENT_TEXT, PROMPT_CHARS as EDIT_PROMPT_CHARS, canEdit, editCapability, editErrorText, editRequest, editTarget, previewSize, runEdit } from "./image_edit.js";
-import { PANELS, PANEL_ALIASES, handlePanelAction, refreshMemoryViews, refreshSettingsViews, renderPanel, showKeptFiles, stopPanels } from "./ui/panels.js";
+import { PANELS, PANEL_ALIASES, handlePanelAction, refreshArtifactViews, refreshMemoryViews, refreshSettingsViews, renderPanel, showKeptFiles, stopPanels } from "./ui/panels.js";
 import { PENDING, badgeNode, canIndex, indexButton, indexErrorText, indexState, nextPollDelay, setAutoIndex, startIndex } from "./ui/files_panel.js";
+import { bindArtifactsPanel } from "./ui/artifacts_panel.js";
 import { createPreviewPanel } from "./ui/preview.js";
 import { createSidebar } from "./ui/sidebar.js";
 import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
@@ -275,6 +276,11 @@ contextController.bind({
   setTimer: (callback, delay) => window.setTimeout(callback, delay),
   clearTimer: (timer) => window.clearTimeout(timer),
 });
+// The Artifacts panel lists the files of the open conversation, with the parts the answers show them with.
+bindArtifactsPanel({
+  getState: () => (state.active ? { conversation: state.active.conversation, messages: [...state.active.nodes.values()], stamp: [Boolean(imageEditCapability), ...editingImages] } : null),
+  fileParts: (messageId, artifact) => chatView.fileParts(messageId, artifact),
+});
 // Another tab still has the old database version open, or a newer page upgraded it (ADR-208 §5.2).
 storage.onBlocked = () => toast("Đóng các tab Aevra khác để nâng cấp dữ liệu.", "error", 10000);
 storage.onVersionChange = () => toast("Một tab Aevra mới hơn vừa nâng cấp dữ liệu; hãy tải lại trang này.", "error", 10000);
@@ -309,7 +315,7 @@ const gpuStrip = h("div", { class: "gpu-strip", role: "status", "aria-live": "po
 const main = h("main", { class: "main" },
   h("header", { class: "topbar" }, menuButton, h("div", { class: "heading" }, title, subtitle), h("div", { class: "topbar-actions" }, profileChip, statusChip, conversationMenu)),
   gpuStrip,
-  h("div", { class: "workspace" }, chatHost, previewPanel.node, panelHost));
+  h("div", { class: "workspace" }, chatHost, panelHost, previewPanel.node));
 document.getElementById("app").replaceChildren(sidebar.node, sidebar.backdrop, main, dropOverlay);
 
 function navigate(hash) {
@@ -425,6 +431,7 @@ async function refreshConversations() {
   }
   // The session screen shows no conversation, so none is highlighted until the user reconnects.
   sidebar.render({ conversations: state.conversations, projects: state.projects, activeId: state.sessionLost ? null : activeId(), panel: state.panel, streamingIds: new Set(state.streams.keys()) });
+  refreshArtifactViews();
   return read;
 }
 
@@ -1115,6 +1122,7 @@ function frameHandlers(active, assistant, seen, redraw) {
       if (!record) return;
       assistant.artifacts = mergeArtifact(assistant.artifacts, record);
       redraw();
+      refreshArtifactViews();
       say(`Đã tạo tệp ${record.name}.`);
     },
     onContext: (context) => {
@@ -1963,6 +1971,7 @@ async function updateMessage(conversationId, messageId, change, { load = false, 
     await saveMessages([copies[0]]).catch(() => toast(failure, "error"));
   }
   if (state.active?.conversation.id === conversationId && !state.panel && !state.sessionLost) renderChat();
+  refreshArtifactViews();
   return true;
 }
 
@@ -2788,7 +2797,8 @@ async function editImage(artifact, trigger, messageId) {
   });
   if (!answer) return;
   const conversationId = activeId();
-  const target = editTarget(activePath(), messageId);
+  // From the Artifacts panel the answer may be another version than the one the chat shows.
+  const target = state.active?.nodes.get(messageId)?.role === "assistant" ? messageId : editTarget(activePath(), messageId);
   editingImages.add(artifact.id);
   try {
     const size = await imageNaturalSize(artifact);
@@ -2802,6 +2812,7 @@ async function editImage(artifact, trigger, messageId) {
       return;
     }
     if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
+    refreshArtifactViews();
     toast("Đang sửa ảnh, thường mất khoảng nửa phút đến một phút.", "info", 6000);
     const client = { post, get: (path) => api(path, { cache: "no-store" }) };
     const view = await runEdit(client, built.body, { sleep: pause, onState: (step) => announce(step.text) });
@@ -2819,6 +2830,7 @@ async function editImage(artifact, trigger, messageId) {
   } finally {
     editingImages.delete(artifact.id);
     if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
+    refreshArtifactViews();
   }
 }
 
