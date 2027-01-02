@@ -10675,4 +10675,14 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Sửa:** khi người dùng viết tiếng Anh và nhờ trả lời bằng thứ tiếng khác, lời dặn nói rõ lời nhờ đó chỉ nói về câu trả lời. Các câu khác giữ nguyên lời dặn.
 - **Đo trên unrestricted thật, câu trả lời do model viết:** 24 câu mới thuộc kiểu hay sai đúng 24/24 (trước 7/24); bộ giữ riêng 12/12 ở cả hai bản.
 - **Test:** `tests/test_chat_title.py` và `tests/test_repository_hygiene.py` 53 đạt.
+- **Nạp:** PR #428 (`9ce544bd`), app chính chạy từ 08:11 với unrestricted. Thử trên web hai câu kiểu này đều đúng; câu ngược chiều sai, sửa ở mục dưới.
+- **Chưa làm:** chưa đo trên core.
+
+## 2027-01-02 — Câu tiếng Việt nhờ trả lời bằng tiếng Anh giữ tên tiếng Việt (ADR-261 §4.4)
+
+- **Lỗi:** bước đặt tên làm theo "trả lời bằng tiếng Anh" dù đã biết người dùng viết tiếng Việt. Lỗi có từ trước PR #428.
+- **Sửa:** thêm lời dặn cho chiều này, chỉ dùng khi có lời nhờ trả lời bằng thứ tiếng khác. Các câu còn lại giữ nguyên lời dặn từng chữ.
+- **Đo trên unrestricted thật, câu trả lời do model viết:** đúng thứ tiếng 24/24 câu soạn trước khi sửa (trước 16/24), 16/16 câu mới (trước 15/16), 8/8 câu trong nhánh (trước 5/8). Chiều tiếng Anh vẫn 24/24.
+- **Còn lại:** 3 trong 16 tên mới chưa đúng ý, trong đó 2 câu bản trước cũng sai.
+- **Test:** `tests/test_chat_title.py` và `tests/test_repository_hygiene.py` 58 đạt.
 - **Chưa làm:** chưa đo trên core, chưa nạp vào app chính.

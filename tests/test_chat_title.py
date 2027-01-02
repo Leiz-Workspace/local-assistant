@@ -122,7 +122,7 @@ async def test_an_english_conversation_is_named_in_english(language, english):
     assert json.loads(only.split("\n\n", 1)[1]) == ["capital of Australia"]
     ((question, _),) = model.asked
     assert ("one short line in English, also" in question) is english
-    assert ("in the same language" in question) is not english
+    assert ("in English too" in question) is english
     assert ("Its user writes in English" in question) is english
     assert "{" not in question.split("\n\n", 1)[0]
 
@@ -135,7 +135,11 @@ async def test_an_english_conversation_is_named_in_english(language, english):
         ("French", "English", True),
         ("English", "English", False),
         ("none", "English", False),
-        ("English", "Vietnamese", False),
+        ("English", "Vietnamese", True),
+        ("French", "Vietnamese", True),
+        ("Vietnamese", "Vietnamese", False),
+        ("none", "Vietnamese", False),
+        ("English", "French", False),
     ],
 )
 async def test_a_wish_for_another_answer_language_does_not_name_the_chat(
@@ -148,6 +152,27 @@ async def test_a_wish_for_another_answer_language_does_not_name_the_chat(
     )
     ((question, _),) = model.asked
     assert ("is about the answer alone" in question) is told
+    assert ("title stay Vietnamese" in question) is (told and written == "Vietnamese")
+    # Anyone who does not write in English and wishes for nothing is asked as before.
+    own = written != "English" and not told
+    assert ("in the same language" in question) is own
+
+
+@pytest.mark.asyncio
+async def test_a_vietnamese_branch_that_wants_english_is_not_called_english():
+    answer = json.dumps(
+        {"asks": "vì sao", "result": "English", "language": "Vietnamese"}
+    )
+    model = Model("Vì sao trời mưa", language=answer)
+    await model.titles.name(
+        "owner",
+        "c1",
+        [("user", "vì sao trời mưa, trả lời bằng tiếng Anh", [])],
+        "Explain gravity",
+    )
+    ((question, _),) = model.asked
+    assert "title stay Vietnamese" in question
+    assert "Its user writes in English" not in question
 
 
 def test_the_wanted_language_is_settled_before_the_written_one():

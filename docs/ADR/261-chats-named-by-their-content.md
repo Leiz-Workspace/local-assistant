@@ -1,6 +1,6 @@
 # ADR-261: Model tự đặt tên hội thoại, nhánh nằm dưới hội thoại gốc
 
-- Trạng thái: chạy trên app chính từ 2027-01-02 03:44 (PR #419); đã đo trên core và unrestricted. Phần tên tiếng Anh (§4.1): chạy trên app chính từ 06:25 cùng ngày (PR #426). Phần §4.2: chạy từ 07:40 (PR #427). Phần §4.3: đã viết và đo trên unrestricted, chưa nạp. §4.2 và §4.3 chưa đo trên core
+- Trạng thái: chạy trên app chính từ 2027-01-02 03:44 (PR #419); đã đo trên core và unrestricted. Phần tên tiếng Anh (§4.1): chạy trên app chính từ 06:25 cùng ngày (PR #426). Phần §4.2: chạy từ 07:40 (PR #427). Phần §4.3: chạy từ 08:11 (PR #428). Phần §4.4: đã viết và đo trên unrestricted, chưa nạp. Từ §4.2 đến §4.4 chưa đo trên core
 - Ngày: 2027-01-02
 - Liên quan: ADR-203, ADR-255, ADR-258, ADR-260; `docs/AEVRA_WEB_UI_SPEC.md`
 
@@ -14,7 +14,7 @@ Tên hội thoại là 60 ký tự đầu của câu hỏi đầu tiên. Câu m�
 2. **Ai đặt:** model đang chạy, **cả core lẫn unrestricted**. Đây là một lượt gọi chỉ trả về chữ, không cần quyền công cụ, nên không có điều kiện nào theo profile.
 3. **Model đọc gì:** cặp hỏi đáp đầu tiên và cặp mới nhất, mỗi tin chỉ lấy hai đầu, cùng tên tệp. Với nhánh: chỉ những gì nói từ lúc tách, kèm tên hội thoại gốc để không lặp lại.
 4. **Model trả lời ba ô, theo thứ tự:** loại tin nhắn, yêu cầu viết lại một dòng cho đủ dấu, rồi mới tới tên. Viết lại trước giúp câu gõ không dấu ra tên có dấu.
-5. **Câu tiếng Anh ra tên tiếng Anh:** trước khi đặt tên, model trả lời một câu hỏi ngắn có ba ô: lời nhờ (chép lại mấy chữ đầu), tiếng muốn nhận câu trả lời, và tiếng của lời nhờ. Tên theo ô cuối. Câu hỏi này chỉ đưa lời của người dùng, vì câu trả lời, tệp hoặc tên hội thoại gốc bằng tiếng Việt kéo tên sang tiếng Việt. Nếu là tiếng Anh, lời dặn ghi rõ "viết bằng tiếng Anh", và với nhánh thì nhắc thêm một lần. Khi họ nhờ trả lời bằng thứ tiếng khác, lời dặn nói thêm rằng lời nhờ đó chỉ nói về câu trả lời, không phải về tên. Nếu không, lời dặn giữ nguyên từng chữ như trước.
+5. **Câu tiếng Anh ra tên tiếng Anh:** trước khi đặt tên, model trả lời một câu hỏi ngắn có ba ô: lời nhờ (chép lại mấy chữ đầu), tiếng muốn nhận câu trả lời, và tiếng của lời nhờ. Tên theo ô cuối. Câu hỏi này chỉ đưa lời của người dùng, vì câu trả lời, tệp hoặc tên hội thoại gốc bằng tiếng Việt kéo tên sang tiếng Việt. Nếu là tiếng Anh, lời dặn ghi rõ "viết bằng tiếng Anh", và với nhánh thì nhắc thêm một lần. Khi họ nhờ trả lời bằng thứ tiếng khác, lời dặn nói thêm rằng lời nhờ đó chỉ nói về câu trả lời, không phải về tên. Câu tiếng Việt nhờ trả lời bằng thứ tiếng khác cũng có lời dặn như vậy, với tên bằng tiếng Việt. Mọi câu còn lại giữ nguyên lời dặn từng chữ như trước.
 6. **Kiểm tra tên:** một dòng, dưới 70 ký tự, không có số lạ. Tên không đạt thì lấy dòng yêu cầu đã viết lại, nếu dòng đó đạt. Chữ Hán, Nga… chỉ được dùng khi người dùng đã viết hoặc đã hỏi về thứ tiếng đó.
 7. **Người luôn đi trước:** đặt tên là việc nền (ADR-258). Tin nhắn mới của bất kỳ ai sẽ ngắt nó, rồi nó tự làm lại. Trang chờ tối đa 60 giây. CORE đang nhường GPU hoặc đang có phép đo thì không hỏi.
 8. **Tên bạn tự đặt không bao giờ bị thay.** Trang nhận ra tên tạm bằng cách so với câu hỏi đầu, không lưu thêm dấu nào. Nhờ vậy hội thoại cũ cũng được đặt tên khi bạn chat tiếp trong đó. Việc ghi tên kiểm tra lại tên cũ trong cùng một giao dịch.
@@ -103,10 +103,26 @@ Lời dặn thêm chỉ dùng khi người dùng nhờ trả lời bằng thứ 
 
 Một số tên còn thừa chữ, ví dụ "Remove coffee stain reply in Vietnamese".
 
+### 4.4 Chiều ngược lại: câu tiếng Việt nhờ trả lời bằng tiếng Anh
+
+Thử trên app chính sau PR #428, hai câu kiểu §4.3 đều đúng, nhưng "vì sao lá cây màu xanh, trả lời bằng tiếng Anh" ra tên "Why leaves are green answer in English". Lỗi có từ trước PR #428: bước nhận biết tiếng trả lời đúng "Vietnamese", bước đặt tên lại làm theo lời nhờ. Cách sửa giống §4.3, và dặn thêm là bỏ lời nhờ đó ra khỏi tên.
+
+Câu trả lời trong bộ đo do model unrestricted viết. Số câu có tên bằng tiếng Việt:
+
+| Bộ câu | PR #428 | Bản mới |
+|---|---|---|
+| 12 câu dùng để chỉnh | 10/12 | 12/12 |
+| 24 câu soạn trước khi sửa | 16/24 (7 tên tiếng nước ngoài, 1 câu chưa có tên) | 24/24 |
+| 8 câu trong số đó, đặt trong nhánh của hội thoại có tên tiếng Anh | 5/8 | 8/8 |
+| 16 câu mới, soạn sau khi đã chốt lời dặn | 15/16 | 16/16 |
+
+Chiều tiếng Anh (24 câu của §4.3) đo lại vẫn 24/24. 60 hội thoại thường ngày vẫn đúng thứ tiếng, 10 lời chào vẫn không bị đặt tên.
+
+Bảng trên chỉ tính thứ tiếng. Về nội dung, trong 16 câu mới có 3 tên chưa đạt: hỏi ai viết Romeo và Juliet mà ra "Tóm tắt Romeo và Juliet bằng tiếng Anh" (bản trước cũng sai như vậy), một câu gõ không dấu bị hiểu sai ở cả hai bản, và "Thời điểm đi Nhật và ngôn ngữ trả lời" (bản trước đúng). Trong nhánh, tên thường còn kéo theo "trả lời tiếng Anh".
+
 ## 5. Giới hạn
 
-- Phần §4.2 và §4.3 chưa đo trên core.
-
+- Từ §4.2 đến §4.4 chưa đo trên core.
 - Câu tiếng Anh đôi khi vẫn ra tên tiếng Việt hoặc chưa ra tên trên core (2 trên 24 câu).
 - Hỏi bằng tiếng Anh về một tệp có tên tiếng Việt thì tên hội thoại có thể chép tên tệp thay vì nói nội dung tệp.
 - Hội thoại chỉ có clip (`/video`) giữ mấy chữ đầu cho tới câu trả lời bằng chữ đầu tiên.
