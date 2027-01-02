@@ -100,6 +100,10 @@ async def test_both_stacks_name_a_conversation_after_its_content(profile, caplog
         ('{"language": "English"}', True),
         ('{"language": "Vietnamese"}', False),
         ('{"language": "another"}', False),
+        # The language the answer is wanted in is not the one the user writes in.
+        ('{"result": "Vietnamese", "language": "English"}', True),
+        ('{"result": "English", "language": "Vietnamese"}', False),
+        ('{"result": "none", "language": "French"}', False),
         # An answer that cannot be read must not cost the conversation its name.
         ("[]", False),
         ('{"langu', False),
@@ -119,7 +123,15 @@ async def test_an_english_conversation_is_named_in_english(language, english):
     ((question, _),) = model.asked
     assert ("one short line in English, also" in question) is english
     assert ("in the same language" in question) is not english
+    assert ("Its user writes in English" in question) is english
     assert "{" not in question.split("\n\n", 1)[0]
+
+
+def test_the_wanted_language_is_settled_before_the_written_one():
+    assert list(LANGUAGE_SCHEMA["properties"]) == ["asks", "result", "language"]
+    pattern = LANGUAGE_SCHEMA["properties"]["asks"]["pattern"]
+    assert re.match(pattern, "") and re.match(pattern, "giải thích giúp mình")
+    assert not re.match(pattern, "x" * 51) and not re.match(pattern, "hai\ndòng")
 
 
 @pytest.mark.asyncio

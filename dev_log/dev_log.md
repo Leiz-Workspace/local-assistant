@@ -10658,4 +10658,12 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Đo trên model thật, 12 câu tiếng Anh giữ riêng:** tên đúng thứ tiếng 11/12 trên core (trước 3/12) và 12/12 trên unrestricted (trước 7/12).
 - **Đo lại 60 hội thoại cũ:** core 48/50, unrestricted 47/50 (trước đều 45/50); câu chào vẫn để trống 10/10. Mỗi tên lâu thêm khoảng 0,6 giây, chạy nền.
 - **Test:** `tests/test_chat_title.py` 42 đạt.
-- **Chưa làm:** chưa nạp vào app chính.
+- **Nạp:** PR #426 (`491a10d6`), app chính chạy từ 06:25 với unrestricted. Thử trên web đúng 3/4: câu tiếng Anh có nhờ trả lời bằng tiếng Việt vẫn ra tên tiếng Việt.
+
+## 2027-01-02 — Tên đúng tiếng khi câu tiếng Anh nhờ trả lời bằng tiếng Việt (ADR-261 §4.2)
+
+- **Lỗi:** model lấy thứ tiếng được nhờ trả lời làm thứ tiếng người dùng viết. Câu tiếng Anh ngắn trong nhánh của hội thoại tiếng Việt cũng ra tên tiếng Việt, lúc có lúc không.
+- **Sửa:** câu hỏi nhận biết tiếng tách thành ba ô: lời nhờ, tiếng muốn nhận, tiếng của lời nhờ. Với nhánh, lời dặn nhắc "bằng tiếng Anh" thêm một lần. Lời dặn cho các thứ tiếng khác không đổi.
+- **Đo trên unrestricted thật, so với PR #426:** nhận biết tiếng 24/26 (trước 18/26), tên của câu nhờ trả lời bằng tiếng Việt 5/6 (trước 0/6), tên trong nhánh 6/6 (trước 3/6). 60 hội thoại cũ không có tên nào kém đi.
+- **Test:** `tests/test_chat_title.py` và `tests/test_repository_hygiene.py` 48 đạt.
+- **Chưa làm:** chưa đo trên core, chưa nạp vào app chính.
