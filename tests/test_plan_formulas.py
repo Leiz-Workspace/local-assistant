@@ -749,3 +749,227 @@ def test_a_sheet_name_with_a_space_gets_its_quotes():
         "=[khác.xlsx]Bảng lương!D4",
     ):
         assert plan_formulas.with_known_sheets(kept, names) == kept
+
+
+@pytest.mark.parametrize(
+    ("title", "formula", "shown"),
+    [
+        ("Điểm trung bình", "=B2+C2", "=(B2+C2)/2"),
+        ("Tổng điểm", "=B2+C2", "=B2+C2"),
+        ("Điểm trung bình", "=B2+D2", "=B2+D2"),
+    ],
+)
+def test_an_average_is_no_sum(title, formula, shown):
+    """Measured 2027-01-02: the marks 8 and 7 had an average of 15."""
+    half = {"formula": "=C2/2"}
+    rows = [
+        ["Tên", "Toán", "Văn", "Nửa", title],
+        ["An", 8, 7, half, dict(formula=formula)],
+    ]
+    plan = dict(title="Điểm", sheets=[dict(name="Bảng", rows=rows, charts=[])])
+    mended = plan_formulas.mended_formulas(plan)
+    assert mended["sheets"][0]["rows"][1][4]["formula"] == shown
+
+
+def test_a_title_that_is_too_long_costs_no_file():
+    name = "Bảng tính tiền điện của ba phòng trọ tháng này"
+    chart = dict(type="column", title=None, data="B1:B3", categories="A2:A3")
+    rows = [["Phòng", "Tiền"], ["Một", 5], ["Hai", 6]]
+    plan = dict(
+        title="Tiền điện " * 30,
+        sheets=[
+            dict(name=name, header=True, rows=rows, charts=[chart]),
+            dict(name="Tổng", header=False, rows=[["Cả", f"=SUM('{name}'!B2:B3)"]]),
+        ],
+    )
+    found = plan_formulas.within_limits(plan)
+    checked = validate_plan("xlsx", found)
+    short = checked["sheets"][0]["name"]
+    assert len(short) <= 31 and name.startswith(short)
+    assert found["sheets"][1]["rows"][0][1] == f"=SUM('{short}'!B2:B3)"
+
+
+def test_a_column_called_chart_and_a_repeated_sum_make_one_last_row():
+    """Measured 2027-01-02: the wages of all three stood beside each of them, twice."""
+    titles = [
+        "Tên",
+        "Lương ngày",
+        "Số ngày",
+        "Lương tháng",
+        "Biểu đồ cột lương",
+        "Tổng quỹ lương",
+    ]
+    every = {"formula": "=SUM('Bảng lương'!D2:D4)"}
+    people = [("Mai", 320_000, 25), ("Dũng", 360_000, 23), ("Hạnh", 290_000, 26)]
+    rows = [
+        [*p, {"formula": f"=B{n}*C{n}"}, every, every] for n, p in enumerate(people, 2)
+    ]
+    chart = dict(type="column", data="D2:D4", categories="A2:A4")
+    plan = dict(title="Lương", sheets=[dict(name="Bảng lương", header=True)])
+    plan["sheets"][0] |= dict(rows=[titles, *rows], charts=[chart])
+    found = plan_formulas.mended_formulas(plan)["sheets"][0]
+    assert found["rows"][0] == titles[:4]
+    assert found["rows"][-1][0] == "Tổng cộng"
+    assert found["rows"][-1][3]["formula"] == "=SUM(D2:D4)"
+
+
+def test_long_names_that_begin_alike_stay_two_sheets():
+    names = [f'Doanh thu quán "Hoa Mai" ở Hoàn Kiếm tháng {n}' for n in (1, 2)]
+    sheets = [dict(name=n, header=True, rows=[["A", "B"], ["x", 1]]) for n in names]
+    total = [[{"formula": f"='{name}'!B2"}] for name in names]
+    sheets.append(dict(name="Tổng", header=False, rows=total))
+    found = plan_formulas.within_limits(dict(title="Doanh thu", sheets=sheets))[
+        "sheets"
+    ]
+    short = [sheet["name"] for sheet in found]
+    assert len({*short}) == 3 and max(map(len, short)) <= 31
+    assert [row[0]["formula"] for row in found[2]["rows"]] == [
+        f"='{name}'!B2" for name in short[:2]
+    ]
+
+
+@pytest.mark.parametrize("name", ["Nguyễn Trung Bình", "Áo cỡ trung bình", "TB điện"])
+def test_a_name_is_no_average(name):
+    rows = [["Tên", "Lương", "Thưởng", "Thực nhận"], [name, 9, 1, "=B2+C2"]]
+    assert plan_formulas.as_mean(rows, 1, 3, "=B2+C2") == "=B2+C2"
+    rows[0][3] = "Trung bình"
+    assert plan_formulas.as_mean(rows, 1, 3, "=B2+C2") == "=(B2+C2)/2"
+
+
+def test_a_last_column_that_says_the_one_before_again_goes():
+    """Measured twice 2027-01-02: 25 | 25, 30 | 30 beside the pupils of each class."""
+    rows = [["Lớp", "Số học viên", "Tổng"]]
+    rows += [[n, 25, {"formula": f"=B{i}"}] for i, n in enumerate("AB", 2)]
+    rows.append(["Tổng", {"formula": "=SUM(B2:B3)"}, {"formula": "=SUM(C2:C3)"}])
+    plan = dict(title="Lớp", sheets=[dict(name="Lớp", header=True, rows=rows)])
+    found = plan_formulas.mended_formulas(plan)["sheets"][0]["rows"]
+    assert {len(row) for row in found} == {2} and found[-1][0] == "Tổng"
+
+
+def mended_rows(rows, *more):
+    """The rows of the first sheet once the formulas are mended."""
+    sheets = [dict(name="Bảng", header=True, rows=rows), *more]
+    return plan_formulas.mended_formulas(dict(title="T", sheets=sheets))["sheets"][0][
+        "rows"
+    ]
+
+
+def test_a_sum_in_the_column_of_names_is_no_pupil():
+    """Measured 2027-01-02: "=SUM(D2:D6)" stood as the sixth pupil of the class."""
+    last = [{"formula": "=SUM(B2:B4)"}, None]
+    marks = [["Tên", "Trung bình"], ["An", 7], ["Bình", 8], ["Chi", 9], last]
+    assert [row[0] for row in mended_rows(marks)] == ["Tên", "An", "Bình", "Chi"]
+    money = [["Tên", "Tiền"], ["An", 7], ["Bình", 8], ["Chi", 9], last]
+    found = mended_rows(money)[-1]
+    assert found[0] == "Tổng cộng" and found[1]["formula"] == "=SUM(B2:B4)"
+
+
+def test_a_share_of_the_last_part_becomes_one_of_the_whole():
+    """Measured 2027-01-02: class D, the last of four, had 100 %."""
+
+    def table(*names):
+        rows = [["Lớp", "Số học viên", "Tỷ lệ %"]]
+        counts = [25, 30, 18, 22 if names[-1] == "D" else 73]
+        return rows + [
+            [n, c, {"formula": f"=B{i}/$B$5"}]
+            for i, (n, c) in enumerate(zip(names, counts), 2)
+        ]
+
+    assert mended_rows(table(*"ABCD"))[1][2]["formula"] == "=B2/SUM(B$2:B$5)"
+    assert mended_rows(table("A", "B", "C", "Cả trường"))[1][2]["formula"] == "=B2/$B$5"
+
+
+def test_a_column_of_totals_becomes_a_row_though_another_sheet_reads_the_table():
+    """Measured 2027-01-02: "Tổng quỹ lương" was =SUM(D2), =SUM(D3), … beside each wage."""
+    rows = [["Tên", "Lương ngày", "Lương", "Tổng quỹ lương"]]
+    rows += [
+        [n, 320, {"formula": f"=B{i}*25"}, {"formula": f"=SUM(C{i})"}]
+        for i, n in enumerate("ABC", 2)
+    ]
+    copy = [["Tên", "Lương"], ["A", {"formula": "='Bảng'!C2"}]]
+    found = mended_rows(rows, dict(name="Biểu đồ", header=True, rows=copy))
+    assert len(found[0]) == 3 and found[-1][2]["formula"] == "=SUM(C2:C4)"
+
+
+def test_a_share_of_the_whole_or_of_a_chosen_year_stays():
+    """Review 2027-01-02: a last row that holds the whole, or the base, is no last part."""
+    kinds = ("Học sinh giỏi", "Học sinh khá", "Học sinh nữ", "Sĩ số lớp")
+    for title, names, counts in (
+        ("Tỷ lệ (%)", kinds, (12, 18, 19, 35)),
+        ("Tỷ lệ so với năm 2026 (%)", ("2023", "2024", "2025", "2026"), (9, 8, 7, 6)),
+    ):
+        rows = [["Chỉ tiêu", "Số lượng", title]]
+        rows += [
+            [n, c, {"formula": f"=B{i}/$B$5*100"}]
+            for i, (n, c) in enumerate(zip(names, counts), 2)
+        ]
+        assert mended_rows(rows)[1][2]["formula"] == "=B2/$B$5*100", title
+
+
+def test_the_only_total_of_a_table_stays():
+    """Review 2027-01-02: the copied column went, and with it the one sum of the wages."""
+
+    def wages(text, *last):
+        rows = [["Họ tên", "Ngày công", "Lương", "Tổng"]]
+        rows += [
+            [n, 25, 8, {"formula": text.format(i)}] for i, n in enumerate("ABC", 2)
+        ]
+        return [*rows, *last]
+
+    assert mended_rows(wages("=C{}"))[-1][2]["formula"] == "=SUM(C2:C4)"
+    last = ["Tổng cộng", None, None, {"formula": "=SUM(D2:D4)"}]
+    assert mended_rows(wages("=C{}", last))[-1][3]["formula"] == "=SUM(D2:D4)"
+    # "=SUM('Bảng'!C2:C100)" would count the new row too.
+    far = [["Tổng lương", "Số"], ["Cả tổ", {"formula": "=SUM('Bảng'!C2:C100)"}]]
+    other = dict(name="Tổng hợp", header=True, rows=far)
+    assert len(mended_rows(wages("=SUM(C{})"), other)) == 4
+
+
+def test_a_row_of_sums_without_a_name_keeps_all_of_them():
+    """Review 2027-01-02: two of three sums were taken for empty cells and went."""
+    rows = [["Họ tên", "Lương", "Phụ cấp"], ["A", 8, 1], ["B", 9, 2], ["C", 7, 3]]
+    last = [{"formula": "=SUM(B2:B4)"}, {"formula": "=SUM(C2:C4)"}, None]
+    assert sum(bool(type(c) is dict) for c in mended_rows([*rows, last])[-1]) == 2
+
+
+def test_the_chart_ends_with_the_rows_that_are_left():
+    """Review 2027-01-02: the sum went, its chart read one row more, and the chart was lost."""
+    rows = [["Tên", "Trung bình"], ["An", 7], ["Bình", 8], ["Chi", 9]]
+    rows.append([{"formula": "=SUM(B2:B4)"}, None])
+    chart = dict(type="column", data="B1:B5", categories="A2:A5")
+    sheet = dict(name="Bảng", header=True, rows=rows, charts=[chart])
+    plan = plan_formulas.mended_formulas(dict(title="T", sheets=[sheet]))
+    (found,) = plan["sheets"][0]["charts"]
+    assert (found["data"], found["categories"]) == ("B1:B4", "A2:A4")
+
+
+def test_a_zero_under_the_price_of_one_is_no_sum():
+    """Measured twice 2027-01-02: 0 and 0 under the wages of a day and the days."""
+    rows = [["Tên", "Lương ngày", "Số ngày", "Lương", "Còn nợ"]]
+    rows += [
+        [n, 320, 25, {"formula": f"=B{i}*C{i}"}, i] for i, n in enumerate("ABC", 2)
+    ]
+    rows.append(["Tổng quỹ lương", 0, 0, {"formula": "=SUM(D2:D4)"}, 0])
+    plan = dict(title="T", sheets=[dict(name="Bảng", header=True, rows=rows)])
+    found = plan_formulas.without_zero_sums(plan)["sheets"][0]["rows"][-1]
+    assert found[1:3] == [None, None] and found[4] == 0
+
+
+def test_a_share_of_the_cost_price_stays():
+    """Review 2027-01-02: four prices were added up as the parts of a whole."""
+    rows = [["Loại giá", "Giá", "% giá vốn"]]
+    rows += [
+        [n, c, {"formula": f"=B{i}/$B$4"}]
+        for i, (n, c) in enumerate(
+            (("Bán lẻ", 150), ("Bán sỉ", 130), ("Giá vốn", 100)), 2
+        )
+    ]
+    assert mended_rows(rows)[1][2]["formula"] == "=B2/$B$4"
+
+
+def test_an_income_is_no_mean_of_its_parts():
+    """Review 2027-01-02: wage and allowance were divided by two."""
+    for title, text in (("Thu nhập bình quân", "=B2+C2"), ("Điểm TB", "=(B2+C2)/2")):
+        rows = [["Tên", "Một", "Hai", title], ["A", 9, 1, {"formula": "=B2+C2"}]]
+        rows.append(["B", 8, 2, {"formula": "=B3+C3"}])
+        assert mended_rows(rows)[1][3]["formula"] == text

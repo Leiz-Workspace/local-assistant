@@ -10721,7 +10721,7 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Soát lại:** bốn lượt soát độc lập, mọi lỗi xác nhận được đều đã sửa, trừ mục ghi ở "Còn lại" của ADR.
 - **Đo với unrestricted thật:** 24/24 câu ra tệp, 22/22 câu xin biểu đồ có biểu đồ, một biểu đồ trống (đã sửa). Đo lại bảy câu: sáu câu đạt, một câu mất tệp vì biểu đồ sai cú pháp (đã sửa). Chạy lại bốn câu: đều ra tệp có biểu đồ, một bảng lương sai số (đã sửa). Ba lượt bảng lương trên bản cuối: số đúng cả ba, biểu đồ vẽ đúng cột một lượt. Chi tiết và phần model còn sai nằm trong ADR.
 - **Test:** mọi test có liên quan, 10.852 đạt, 5 bỏ qua.
-- **Chưa làm:** chưa nạp vào app chính, chưa đo trên core.
+- **Đã nạp:** PR #432, app chính từ 2027-01-02 12:52. Thử trên web: 3/3 tệp có biểu đồ, 1/3 đúng hẳn; hai lỗi còn lại sửa ở mục "Tệp Excel ghi đủ số tiền và vẽ đúng cột". Chưa đo trên core.
 
 ## 2027-01-02 — Địa chỉ web viết trần trong câu trả lời bấm được
 
@@ -10736,7 +10736,7 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Trang Artifacts:** liệt kê mọi tệp Aevra đã tạo trong hội thoại đang mở, mới nhất ở trên, kể cả tệp của phiên bản câu trả lời khác. Dùng lại các nút tải, xem trước, sửa ảnh, ảnh thu nhỏ và trình phát của khung chat. Tệp mới hiện ngay khi trang đang mở; tệp máy chủ không còn giữ được ghi rõ và không có nút.
 - **Bỏ trang Runs / Jobs:** địa chỉ cũ `#/panel/runs` mở Artifacts. Video đã xong mà không gắn được vào câu trả lời nay có nút tải ngay tại tin nhắn, vì trước đó chỉ tải được ở trang này.
 - **Không đổi:** API `/runs`, `/generations` và lệnh `aevra runs`.
-- **Chưa làm:** chưa nạp vào app chính.
+- **Đã nạp:** PR #435, app chính từ 2027-01-02 12:52.
 
 ## 2027-01-02 — Mỗi ghi nhớ có nội dung, trang Memory hai cột (ADR-262)
 
@@ -10761,4 +10761,13 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Đo:** unrestricted, `benchmarks/memory_facts many`: 18 câu chỉnh từ 2 lên 16 câu đạt; 20 câu giữ riêng đạt 19 ở lần đo đầu, 18 với bản cuối. Các bộ cũ đều trên mức đạt, `changes` vẫn 12/12.
 - **Test:** 934 test về bộ nhớ đạt. 214 tệp test có nhắc tới bộ nhớ: 9.768 đạt, 16 trượt ở `test_browser_runtime` và `test_tts_voxtral_*`, là các test trượt sẵn trên máy này vì thiếu môi trường.
 - **Thử trong app riêng:** ba tin nhắn ra đúng ba ghi nhớ đủ chi tiết; dời ngày thi thì ghi nhớ cũ được sửa, không sinh dòng mới.
-- **Chưa làm:** chưa nạp vào app chính.
+- **Đã nạp:** PR #437 (`69984c6f`), app chính từ 2027-01-02 20:20.
+
+## 2027-01-02 — Tệp Excel ghi đủ số tiền và vẽ đúng cột (ADR-240 §6)
+
+- **Lỗi:** thử trên app chính, tệp làm từ câu trả lời trước ghi 45 thay cho 45 nghìn nên tổng sai 1.000 lần, và biểu đồ lương vẽ lương ngày với số ngày.
+- **Sửa:** số tiền bị bỏ chữ "nghìn", "triệu" được viết đủ; biểu đồ model vẽ sai cột thì app vẽ lại. Các lỗi khác tìm ra khi đo (dòng tổng, tỷ lệ, trung bình, cột lặp, trang biểu đồ trống) nằm trong ADR.
+- **Soát lại:** năm lượt độc lập. Hai lượt cuối tìm ra 31 trường hợp, phần lớn do luật mới sửa quá tay; đã thu hẹp luật và thêm test.
+- **Đo với unrestricted thật:** lượt cuối 20/20 câu ra tệp Excel, câu nào xin biểu đồ cũng có. 11/11 bảng lương trong ba lượt cuối vẽ đúng tiền lương. Một bảng thuê xe thiếu dòng tiêu đề nên biểu đồ vẽ giá một ngày; các giới hạn khác của model ghi trong ADR.
+- **Test:** 163 tệp test có liên quan, 9.274 đạt, 8 bỏ qua.
+- **Chưa làm:** chưa nạp vào app chính, chưa đo trên core.

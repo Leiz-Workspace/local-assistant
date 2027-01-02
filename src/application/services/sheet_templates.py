@@ -1521,7 +1521,12 @@ def without_sum_row(rows, columns):
     *above, last = rows
     named = ("text", "short", "choice", "date")
     words = {c["key"] for c in columns if c.get("kind", "text") in named}
-    sums = _numbers_of(last)
+    days = {c["key"] for c in columns if c.get("kind") == "date"}
+    sums = {key: value for key, value in _numbers_of(last).items() if key not in days}
+    called = [v for k, v in last.items() if type(v) is str and v and k != "dv"]
+    if not sums and called and all(map(is_total, called)):
+        # A day and the word "Tổng": a fourth sale of nothing (measured 2027-01-02).
+        return above
     names = [last[key] for key in words if last.get(key)]
     if not all(is_total(name) for name in names) or not any(
         row.get(key) for row in above for key in words
@@ -1845,16 +1850,124 @@ def result_rows(template, values):
     (live 2027-01-02).
     """
     texts = [
-        [fold(text) for text in row.values() if type(text) is str]
+        [text for text in row.values() if type(text) is str]
         for sheet in template["sheets"]
         # Profit is a line of its own where two periods are compared.
         if any(column.get("kind") == "money" for column in sheet["columns"])
         for row in values["sheets"][sheet["id"]]["rows"]
         if "row" not in row
     ]
-    results = [any(map(RESULT_ROW.match, row)) for row in texts]
+    results = [
+        any(map(RESULT_ROW.match, map(fold, row)))
+        or bool(row and BEST_ROW.fullmatch(" ".join(row[0].lower().split())))
+        for row in texts
+    ]
     # A table that holds only results was given that way.
     return any(results) and not all(results)
+
+
+def named_twice(template, values):
+    """Whether rows are named like the fields above the table.
+
+    Three firms that let cars stood as the three suppliers and as their goods too, so each
+    had its price under the wrong one (measured 2027-01-02).
+    """
+    for sheet in template["sheets"]:
+        part = values["sheets"][sheet["id"]]
+        above = {fold(v).strip() for v in part["inputs"].values() if type(v) is str}
+        # Different names: a shop has the same words in its book every day.
+        names = {
+            next((fold(v).strip() for v in row.values() if type(v) is str), "")
+            for row in part["rows"]
+            if "row" not in row
+        }
+        if len((names - {""}) & above) > 1:
+            return True
+    return False
+
+
+def names_a_result(template, text, request=""):
+    """Whether words without a figure only name a column that the table works out.
+
+    "Ai còn nợ quá Tết thì tính thêm lãi" of the request itself is a wish of its own.
+    """
+    words = plain_words(text)
+    said = f" {' '.join(words)} "
+    own = said in f" {' '.join(plain_words(request))} "
+    return not re.search(r"\d", text) and any(
+        len(title := plain_words(column["title"])) > 1
+        and (not own or len(title) * 2 >= len(words))
+        and column.get("formula")
+        and f" {' '.join(title)} " in said
+        for sheet in template["sheets"]
+        for column in sheet["columns"]
+    )
+
+
+# "Món cao nhất" of the answer before is no product, "Nho Nhật" is one.
+BEST_ROW = re.compile(
+    r"(?:\w+ ){0,3}(?:cao|thấp|nhiều|ít|lớn|nhỏ|rẻ|đắt|tốt) nhất"
+    r"|(?:\w+ ){0,3}(?:thap|nhieu|it|lon|re|dat|tot) nhat"
+)
+
+
+USED = re.compile(
+    r"\b(?:dùng|xài|tiêu thụ|sử dụng|hết|dung|xai|tieu thu|su dung|used?)\b",
+    re.IGNORECASE,
+)
+
+
+OLD_READING = re.compile(
+    r"\b(?:cu|(?:thang|ky) truoc|dau (?:ky|thang)|chi so|cong to|dong ho)\b"
+)
+
+
+def is_used(value, source):
+    """Whether the user calls a figure what was used, and not what the meter says."""
+    text, figure = fold(source), re.escape(f"{value:g}")
+    if value >= 1000 and value == int(value):
+        figure = rf"{int(value) // 1000}\.?{int(value) % 1000:03d}"
+    figure = rf"(?<![\d.,]){figure}(?![\d]|[.,]\d)"
+    used = r"\b(?:dung|xai|tieu thu|su dung|het|used?)\W+(?:\w+\W+){0,2}"
+    unit = r"\s*(?:kwh|so|ky|chu|m3|khoi)\b"
+    return bool(
+        re.search(used + figure, text)
+        or (re.search(figure + unit, text) and not OLD_READING.search(text))
+    )
+
+
+def with_use_in_place(template, values, source):
+    """Move what was used out of the column of the old reading, in place.
+
+    At 3.500 đồng for each of 120 units nobody had anything to pay (live 2027-01-02).
+    """
+    said = f" {' '.join(plain_words(source))} "
+    for sheet in template["sheets"] if USED.search(source) else ():
+        columns = {column["key"]: column for column in sheet["columns"]}
+        rows = values["sheets"][sheet["id"]]["rows"]
+        for column in sheet["columns"]:
+            if column.get("kind") != "money":
+                continue
+            for new, old in re.findall(
+                r"\{(\w+)\}\s*-\s*\{(\w+)\}(?!\s*\*)", str(column.get("formula") or "")
+            ):
+                if any(
+                    key not in columns
+                    or columns[key].get("kind") not in ("int", "number")
+                    for key in (new, old)
+                ):
+                    continue
+                title = " ".join(plain_words(columns[old]["title"]))
+                held = [row[old] for row in rows if row.get(old)]
+                if (
+                    f" {title} " in said
+                    or any(row.get(new) for row in rows)
+                    or not all(is_used(value, source) for value in held)
+                ):
+                    continue
+                for row in rows:
+                    if row.get(old):
+                        row[new] = row.pop(old)
 
 
 def months_made_up(template, values, source):
@@ -1980,6 +2093,16 @@ def one_list(template, values, source=""):
     )
 
 
+# A day, a year, a class, a room, a phone number and money are no marks or readings.
+NO_MARK = re.compile(
+    r"\d[\d.,]*\s*(?:nghìn|ngàn|k|triệu|trieu|tr|tỷ|tỉ|đồng|đ|vnđ|vnd)(?!\w)(?:\s*\d+)?"
+    r"|\d+(?:/\d+)+|0\d{2,3}(?:[ .]\d{3}){2}|\d{7,}|(?<!\d)(?:19|20)\d\d(?!\d)"
+    r"|(?<!\w)(?:phòng|lớp|khối|tổ|nhóm|học kỳ|kỳ|quý|tháng|năm|tuần|ngày|thứ|số|câu|bài)"
+    r"\s+\d+",
+    re.IGNORECASE,
+)
+
+
 def idle(template, values, source, today):
     """Whether a result the user names stays empty for want of figures they do not have.
 
@@ -1991,8 +2114,12 @@ def idle(template, values, source, today):
         given = values["sheets"][sheet["id"]]["rows"]
         columns = {column["key"]: column for column in sheet["columns"]}
         counts = [k for k, c in columns.items() if c.get("kind") in ("int", "number")]
-        if not any(type(row.get(k)) in (int, float) for row in given for k in counts):
-            # Only names so far: the user fills in the rest.
+        figures = re.findall(r"(?<!\w)\d+(?:[.,]\d+)?(?!\w)", NO_MARK.sub(" ", source))
+        if len(figures) <= len(given) and not any(
+            type(row.get(k)) in (int, float) for row in given for k in counts
+        ):
+            # Only names so far: the user fills in the rest. With a figure or more for each
+            # of them, the marks the user gave would be lost (measured 2027-01-02).
             continue
         for place, column in enumerate(sheet["columns"], 1):
             title = plain_words(column["title"])[:2]
@@ -2021,6 +2148,38 @@ def idle(template, values, source, today):
             if all(value in (None, "") for value in shown):
                 return True
     return False
+
+
+def nothing_comes_out(template, values, today):
+    """Whether no row of the table works anything out, though it has columns that should.
+
+    What four friends had paid stood as their wages in a table of bonuses, with no result
+    (measured 2027-01-02). Only asked for a table made from an answer that had its results,
+    and where money was written: a shopping list waits for its prices.
+    """
+    if not any(
+        row.get(column["key"])
+        for sheet in template["sheets"]
+        for column in sheet["columns"]
+        if column.get("kind") == "money" and not column.get("formula")
+        for row in values["sheets"][sheet["id"]]["rows"]
+    ):
+        return False
+    cells, asked = Results(workbook(template, values), today), False
+    for sheet in template["sheets"]:
+        first, rows = Page(sheet, values).first, values["sheets"][sheet["id"]]["rows"]
+        for place, column in enumerate(sheet["columns"], 1):
+            if not column.get("formula") or column.get("kind") not in FIGURE_KINDS:
+                continue
+            asked = asked or bool(rows)
+            for at in range(len(rows)):
+                value = cells.shown(sheet["name"], first + at, place)
+                if type(value) in (int, float):
+                    return False
+    return asked
+
+
+FIGURE_KINDS = ("money", "number", "int")
 
 
 def one_sided(template, values):

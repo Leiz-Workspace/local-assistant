@@ -23,6 +23,7 @@ from src.application.services import (
     cost_sheet,
     file_answers,
     plan_review,
+    plan_units,
     sheet_charts,
     sheet_templates,
     template_catalog,
@@ -297,7 +298,7 @@ async def charted(inference, template, values, request, now):
         drawn, left = {}, 0
         if held["values"]:
             drawn, left = sheet_charts.specs(
-                template, held, sheet_charts.as_told(raw, request)
+                template, held, sheet_charts.as_told(raw, request, held)
             )
             drawn = sheet_charts.own_first(template, drawn, request)
         answer = sheet_charts.without_own(template, drawn)
@@ -441,11 +442,29 @@ COLUMN_TASK = (
 )
 
 
-async def own_columns(inference, template, request, now):
+# Words for what the conversation holds already.
+BACK = r" (?:đó|này|ấy|ở trên|bên trên|vừa rồi)(?!\w)"
+
+
+def refers_back(words, request):
+    """Whether the request points at these words: "từ kết quả đó". Read with its accents.
+
+    “Thêm cột biển số này” names a column.
+    """
+    words, said = (" ".join(text.lower().split()) for text in (words, request))
+    if re.search(rf"(?<!\w)cột {re.escape(words)}(?!\w)", said):
+        return False
+    return bool(
+        re.search(rf"(?<!\w){re.escape(words)}{BACK}", said)
+        or re.search(rf"{BACK}$", words)
+    )
+
+
+async def own_columns(inference, template, request, now, replied=True):
     """[(title, kind)] of the columns the user names that the template does not have.
 
     Asked by itself: beside the other questions on a template "có cột biển số xe" was no need
-    at all (measured 2026-12-31).
+    at all (measured 2026-12-31). Before the first reply nothing is there to point back at.
     """
     names = [*sheet_templates.place_names(template), NOWHERE]
     item = {
@@ -481,6 +500,9 @@ async def own_columns(inference, template, request, now):
                 and f" {words} " in said
                 # "Kỳ quản lý tháng 1/2027" is what the file is for, no column.
                 and not re.search(r"\d", title)
+                # "Từ kết quả đó" is what the file is made from, "biểu đồ cột" a chart.
+                and not (replied and refers_back(one["words"], request))
+                and not sheet_charts.about_chart(f"{title} {one['words']}")
                 # "Có dòng tổng" is the last row, not a column.
                 and not re.fullmatch(
                     r"(?:dòng |hàng )?(?:tổng|tổng cộng|tổng số|tổng tiền|cộng|total)",
@@ -586,11 +608,18 @@ async def filled(inference, call, template, now):
             template, answer, source, given, now.date(), plan_review.read_words(request)
         )
         words = plan_review.read_words(request)
+        sheet_templates.with_use_in_place(template, values, f"{words}\n{source}")
         sums = sheet_templates.keep_priced_counts(template, values, words)
         lost = [
             f"{figure:,}".replace(",", ".") for figure in lost_figures(request, values)
         ]
         lost += sheet_templates.lost_days(template, values, request)
+        lost += [
+            f"{amount:,.0f}".replace(",", ".")
+            for amount in amounts_left(
+                template, values, told_before(call, words), now.date()
+            )
+        ]
         names = sheet_templates.nameless_rows(template, values)
         # A template that has no use for an age is still the right one: these are only told.
         small = sheet_templates.lost_measures(template, values, words)
@@ -655,9 +684,16 @@ def reply_left_out(template, values, before, today):
     """
     if before and sheet_templates.cycled(template, values):
         return True
+    return bool(amounts_left(template, values, before, today))
+
+
+def amounts_left(template, values, before, today):
+    """The amounts of the reply that are nowhere in the table, where most of them are not."""
+    # "An trả 1,2 triệu" was read as 1,2, and four people had paid nothing.
+    before = plan_units.spelled_out(before)
     told = {n for n in written_sums.not_worked_out(before, ()) if n >= 1000}
     if len(told) < 2:
-        return False
+        return []
     totals, lines = sheet_templates.results(template, values, today)
     shown = "\n".join(text for _, text in (*totals, *lines))
     held = {n for n in written_sums.not_worked_out(shown, ())}
@@ -665,7 +701,7 @@ def reply_left_out(template, values, before, today):
         for row in (sheet["inputs"], *sheet["rows"]):
             held |= {v for v in row.values() if type(v) in (int, float)}
     left = [n for n in told if not any(abs(n - other) <= 1 for other in held)]
-    return len(left) * 2 > len(told)
+    return sorted(left) if len(left) * 2 > len(told) else []
 
 
 async def templated_sheet(tools, call):
@@ -698,7 +734,13 @@ async def templated_sheet(tools, call):
                 break
             template = chosen
             missing, question = await unplaced(inference, template, words, now)
-            added = await own_columns(inference, template, words, now)
+            added = await own_columns(
+                inference,
+                template,
+                words,
+                now,
+                any(m["role"] == "assistant" for m in call.messages),
+            )
             if added:
                 template = sheet_templates.with_columns(template, added.values())
                 missing = [
@@ -730,6 +772,7 @@ async def templated_sheet(tools, call):
                     return (
                         sheet_templates.one_list(one, held[0], words)
                         or sheet_templates.result_rows(one, held[0])
+                        or sheet_templates.named_twice(one, held[0])
                         or sheet_templates.in_hours(one, held[0], words)
                         or sheet_templates.wages_of_a_day(one, held[0], words)
                         or sheet_templates.sales_as_costs(one, held[0], words)
@@ -737,6 +780,12 @@ async def templated_sheet(tools, call):
                             one, held[0], f"{words}\n{before}"
                         )
                         or sheet_templates.idle(one, held[0], words, now.date())
+                        or (
+                            before
+                            and sheet_templates.nothing_comes_out(
+                                one, held[0], now.date()
+                            )
+                        )
                     )
 
                 found = await filled(inference, call, template, now)
@@ -788,6 +837,10 @@ async def templated_sheet(tools, call):
                 text
                 for text in values["left"]
                 if not sheet_templates.has_place(template, text)
+                # "Số tiền từng phòng phải trả" of the reply before is what the table shows.
+                and not (
+                    before and sheet_templates.names_a_result(template, text, words)
+                )
             ]
             values["left"] = sheet_templates.without_place(
                 values["left"], none, plan_review.read_words(request)

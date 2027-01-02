@@ -106,6 +106,26 @@ Hoàn lại commit của PR và khởi động lại app. Không đổi lược 
 
 **Đo với unrestricted thật.** 24 câu bằng tiếng Việt, tiếng Anh và không dấu, mỗi câu một lượt: 24/24 ra tệp, 22/22 câu xin biểu đồ có biểu đồ, hai câu không xin thì không có. Một biểu đồ trong số đó trống (bảng lương). Sau khi sửa lỗi đó, bảy câu được đo lại: sáu câu ra tệp có biểu đồ, một câu hỏng vì biểu đồ sai cú pháp, đã sửa. Câu hỏng đó và ba câu khác được chạy lại và đều ra tệp có biểu đồ, nhưng một bảng lương sai số (350 nghìn thành 350.240, xem trên). Câu bảng lương được chạy thêm chín lượt trong lúc sửa: một lượt mất tệp và một lượt bỏ trống cột lương, đều đã sửa. Ba lượt cuối, trên bản mã cuối cùng, đều ra tệp với số tiền và phép tính đúng; chỉ một lượt vẽ riêng cột tổng lương, một lượt vẽ lương ngày, một lượt vẽ cả ba cột kèm dòng tổng. Các câu này cũng được dùng để tìm lỗi, nên kết quả trên câu lạ có thể thấp hơn. Ba tệp được xem bằng hình: bảng và biểu đồ không đè nhau.
 
-**Còn lại.** Model không ổn định ở vài bảng nó tự viết: một lượt lặp số của bốn lớp ở mọi dòng, trong khi lượt khác đúng; bảng lương có lúc vẽ lương ngày thay cho tổng lương; bảng tiền điện có lúc thừa một cột "Tổng". Quỹ lớp có lúc ghi khoản thu vào danh sách học sinh. Một bảng doanh thu thiếu tên sản phẩm ở dòng đầu và thừa một cột trống. Dòng báo thiếu biểu đồ luôn bằng tiếng Việt. "Chi phí tháng 12" hỏi vào đầu tháng 1 được ghi là tháng 12 của năm mới. Model đôi khi đặt tên tệp vụng. Chưa đo trên core.
+**Số tiền và cột của biểu đồ (bổ sung 2027-01-02).** Thử trên app chính sau khi nạp: ba tệp đều có biểu đồ, nhưng chỉ một tệp đúng hẳn. "Giá 45 nghìn" bị ghi là 45 mà không có chữ "nghìn", nên tổng là 12.250 thay vì 12.250.000; biểu đồ lương vẽ lương ngày và số ngày thay cho tiền lương.
+
+1. **Số tiền viết đủ** (`plan_units`). App so từng số trong bảng với lời người dùng và câu trả lời trước. Số bị bỏ chữ "nghìn" hoặc "triệu" được viết đủ, cả bảng hoặc không số nào. Bảng đã ghi đơn vị, tiền nước ngoài, số đếm, và số đọc được theo hai cách thì giữ nguyên.
+2. **Ô trống lấy từ câu trả lời trước** khi dòng của đúng món đó có phép tính, và các số khác trong bảng đều khớp dòng của chúng.
+3. **Kiểm tra biểu đồ model tự vẽ** (`plan_charts.misses`). Vẽ lại khi biểu đồ trộn đơn giá với số lượng trong lúc đã có cột thành tiền, lấy tên làm số liệu, kéo cả dòng tổng, hoặc không có cột người dùng nêu. Biểu đồ đúng thì giữ nguyên, kể cả khi nó vẽ theo hàng.
+4. **Dòng tổng người dùng xin** mà bảng không có thì app thêm. Cột "Tổng" chỉ lặp ô bên cạnh thì thành một dòng tổng.
+5. **Công thức:** tổng nằm nhầm ở cột tên; tỷ lệ chia cho phần cuối thay vì cho cả tổng, chỉ sửa khi phần cuối nhỏ hơn một phần khác; "Trung bình mỗi hãng" và "Giá rẻ nhất" không còn là tổng.
+6. **Trang làm riêng cho biểu đồ** mà chỉ chép lại bảng, hoặc chỉ còn tiêu đề, thì bỏ. Tên trang, tiêu đề dài được rút gọn thay vì làm mất tệp.
+
+**Soát lại.** Năm lượt soát độc lập. Hai lượt cuối tìm ra 31 trường hợp, phần lớn là luật mới làm sai bảng đang đúng (ví dụ: tờ photo 500 đồng thành 500.000 đồng, sĩ số lớp bị coi là lớp cuối). Các luật đã được thu hẹp, và các trường hợp nặng có test.
+
+**Đo lại với unrestricted thật.** Lượt cuối, trên đúng bản mã này: 20 câu đều ra tệp Excel, mọi câu xin biểu đồ đều có biểu đồ. Tính cả hai lượt ngay trước đó, trên bản mã gần cuối, có 11 bảng lương và cả 11 vẽ đúng tiền lương từng người. Các câu này cũng được dùng để tìm lỗi, nên câu lạ có thể kém hơn. Ảnh của các tệp được xem bằng mắt.
+
+**Còn lại.** Phần này là giới hạn của model:
+
+- Câu thuê xe "650 nghìn một ngày cộng phí 300 nghìn" thường bị tính phí cho cả năm ngày (4.750.000 thay vì 3.550.000). Sai từ câu trả lời, không phải từ tệp.
+- Một trong hai bảng thuê xe ở lượt cuối không có dòng tiêu đề cột dù app đã yêu cầu viết lại, và biểu đồ vẽ giá một ngày.
+- Model chọn mẫu khác nhau giữa các lượt: bài chia tiền có lúc vào đúng mẫu chia tiền, có lúc thành bảng chi phí. Quỹ lớp có lúc ghi khoản thu vào danh sách học sinh.
+- Chi phí mở quán: dòng cuối cộng cả hai phần nhưng mang tên "Tổng hàng tháng".
+- Model đôi khi đặt tên tệp vụng hoặc sai chính tả. Dòng báo thiếu biểu đồ luôn bằng tiếng Việt. "Chi phí tháng 12" hỏi vào đầu tháng 1 được ghi là tháng 12 của năm mới.
+- Chưa đo trên core.
 
 **Quay lui.** Hoàn lại commit; không có cờ và không đổi dữ liệu.
