@@ -73,3 +73,39 @@ Thử 7 câu trên web với bản `0f979d89`: cả 7 đều ra tệp, nhưng
 ## 5. Quay lui
 
 Hoàn lại commit của PR và khởi động lại app. Không đổi lược đồ cơ sở dữ liệu; bản chép mẫu trong PostgreSQL tự cập nhật theo tệp JSON khi khởi động.
+
+## 6. Mọi cách tạo Excel đều vẽ được biểu đồ (2027-01-02)
+
+**Lỗi.** Thử trên app chính: "có dòng tổng cộng và một biểu đồ cột" ra tệp đúng bảng nhưng không có biểu đồ, còn câu trả lời lại tả một biểu đồ ở "Sheet 2". Một tệp Excel mới có bốn cách được tạo: từ mẫu, bảng chi phí do app viết, bảng số liệu do app viết, và bản model tự viết. Chỉ cách đầu biết hỏi về biểu đồ, và khi hỏi không xong thì biểu đồ mất mà không ai báo.
+
+**Quyết định.**
+
+1. **Ba cách còn lại dùng chung một bước** (`plan_charts`, `chart_files`). App đọc lại các bảng trong bản kế hoạch: cột tên, cột số, các dòng thường; bỏ dòng tổng, tên phần và cột số thứ tự. CORE trả lời một câu hỏi đóng, app vẽ từ ô.
+2. **Cùng một câu hỏi cho mẫu và cho bảng tự viết** (`sheet_charts.question`): người dùng có muốn biểu đồ không, và mỗi biểu đồ gồm loại, cột tên, cột số, phần nào. Trả lời được nhiều biểu đồ: "biểu đồ cho từng phần", "một cột và một tròn".
+3. **Loại biểu đồ người dùng nêu do app đọc,** không để model chọn lại. Mẫu hoặc model đã vẽ thanh ngang mà người dùng xin cột thì app đổi loại. Loại còn thiếu thì hỏi để vẽ thêm.
+4. **Không vẽ số trống.** Cột chỉ cộng từ những ô chưa ai điền (tháng, mặt hàng) không được đưa ra chọn, và biểu đồ có sẵn của mẫu chỉ toàn số đó thì bỏ. Cột tính từ các cột tính khác ("Tồn cuối kỳ") nay chọn được.
+5. **Mẫu không hợp thì bỏ mẫu,** để cách sau dựng bảng: không có cột cần vẽ, bảng hai chiều cho danh sách một chiều, ngày công đứng dưới cột "Số giờ", "Tổng chi phí" thành một khoản chi, hoặc không ô tính nào ra số dù người dùng đã cho số. Mẫu lấy ở lần chọn thứ hai cũng phải qua các phép kiểm này.
+6. **Chỉ vẽ cột được nêu.** "Biểu đồ tồn cuối" không kèm nhập và xuất. Người dùng chỉ nói "có biểu đồ cột" thì vẽ cột mà mẫu vốn vẽ.
+7. **Không vẽ được thì nói.** Người dùng đọc thấy dòng "Tệp chưa có biểu đồ bạn xin…", kể cả khi câu trả lời do model viết. Người dùng nói không cần biểu đồ thì không vẽ và không báo.
+8. **Thu và chi của một quỹ** nay thuộc bảng chi phí do app viết: hai phần "Phần thu", "Phần chi", dòng cuối là thu trừ chi.
+
+**Lỗi khác tìm ra khi đo, đã sửa.**
+
+- Vùng của biểu đồ lấy nhầm dòng của trang khác, nên vẽ cả dòng "Tổng cộng".
+- Dòng "Tổng" của câu trả lời trước thành một sản phẩm, nên doanh thu bị nhân sai.
+- Bảng không có dòng tiêu đề nên công thức tổng bỏ mất dòng đầu.
+- Trung bình viết "=B4+C4/2", điều kiện `SUMIF` thiếu dấu nháy, cột "Tổng" lặp lại ô bên cạnh thay cho một dòng tổng, và tổng của cột phần trăm tăng trưởng.
+- Biểu đồ nằm đè lên ô hoặc lên nhau, hai biểu đồ giống nhau, và trang chỉ có chữ "Biểu đồ".
+- Câu xin biểu đồ bị ghi vào tệp thành "Thông tin khác".
+- Công thức viết bằng tên cột trần ("=(Toán+Văn)/2"), và "quý trước" thành cả một vùng ô thay vì ô ngay phía trên; quý đầu trừ vào dòng tiêu đề.
+- Doanh thu bị ghi vào bảng chi phí, và ba sản phẩm bị ghi thành "Tháng 1, 2, 3".
+- Biểu đồ vẽ từ cột tên nên trống. Biểu đồ viết sai cú pháp làm mất cả tệp; nay giữ bảng và app vẽ lại biểu đồ.
+- "350 nghìn 24 ngày" bị đọc thành 350.240 đồng, và lương ngày đứng dưới cột "Lương tháng" hoặc bị bỏ trống.
+- Công thức đọc trang có dấu cách mà thiếu dấu nháy ("=Bảng lương!D4") làm mất cả tệp; nay app thêm dấu nháy.
+- Sau một bản kế hoạch quá dài, lần thử lại không gửi kèm tệp dữ liệu khi tệp mới chỉ cần câu trả lời trước.
+
+**Đo với unrestricted thật.** 24 câu bằng tiếng Việt, tiếng Anh và không dấu, mỗi câu một lượt: 24/24 ra tệp, 22/22 câu xin biểu đồ có biểu đồ, hai câu không xin thì không có. Một biểu đồ trong số đó trống (bảng lương). Sau khi sửa lỗi đó, bảy câu được đo lại: sáu câu ra tệp có biểu đồ, một câu hỏng vì biểu đồ sai cú pháp, đã sửa. Câu hỏng đó và ba câu khác được chạy lại và đều ra tệp có biểu đồ, nhưng một bảng lương sai số (350 nghìn thành 350.240, xem trên). Câu bảng lương được chạy thêm chín lượt trong lúc sửa: một lượt mất tệp và một lượt bỏ trống cột lương, đều đã sửa. Ba lượt cuối, trên bản mã cuối cùng, đều ra tệp với số tiền và phép tính đúng; chỉ một lượt vẽ riêng cột tổng lương, một lượt vẽ lương ngày, một lượt vẽ cả ba cột kèm dòng tổng. Các câu này cũng được dùng để tìm lỗi, nên kết quả trên câu lạ có thể thấp hơn. Ba tệp được xem bằng hình: bảng và biểu đồ không đè nhau.
+
+**Còn lại.** Model không ổn định ở vài bảng nó tự viết: một lượt lặp số của bốn lớp ở mọi dòng, trong khi lượt khác đúng; bảng lương có lúc vẽ lương ngày thay cho tổng lương; bảng tiền điện có lúc thừa một cột "Tổng". Quỹ lớp có lúc ghi khoản thu vào danh sách học sinh. Một bảng doanh thu thiếu tên sản phẩm ở dòng đầu và thừa một cột trống. Dòng báo thiếu biểu đồ luôn bằng tiếng Việt. "Chi phí tháng 12" hỏi vào đầu tháng 1 được ghi là tháng 12 của năm mới. Model đôi khi đặt tên tệp vụng. Chưa đo trên core.
+
+**Quay lui.** Hoàn lại commit; không có cờ và không đổi dữ liệu.

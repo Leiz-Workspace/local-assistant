@@ -594,3 +594,12 @@ def test_a_sheet_that_repeats_the_letter_goes(rows, others, left):
     names = [sheet["name"] for sheet in plan["sheets"]]
     shown = plan_review.without_letter_sheets(plan)["sheets"]
     assert [sheet["name"] for sheet in shown] == (left or names)
+
+
+def test_the_list_of_sheets_is_no_title():
+    """Live 2027-01-02: a file was saved as "Với các trang tính sau"."""
+    wording = "Tạo tệp Excel với các trang tính sau: Doanh thu, Chi phí"
+    title = plan_review.readable_title(
+        "Doanh_thu_6_thang", wording, "Doanh thu sáu tháng"
+    )
+    assert title == "Doanh thu sáu tháng"

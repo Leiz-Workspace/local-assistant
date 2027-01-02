@@ -579,6 +579,30 @@ def for_months(template, source):
     return {**template, "sheets": [shortened(sheet) for sheet in template["sheets"]]}
 
 
+def in_other_periods(template, source):
+    """Whether a sheet of months would take the figures of quarters.
+
+    Live 2027-01-02: the income of three quarters stood as January, February and March.
+    """
+    text = fold(source)
+    # "Cửa hàng Q1 và Q3" are districts.
+    quarters = {*re.findall(r"\bquy ?([1-4]|i{1,3}|iv)\b", text)}
+    if len(quarters) < 2 or re.search(r"\bthang\b", text):
+        return False
+    if not re.search(r"\d", re.sub(r"\b(?:quy|nam) ?\d+\b", " ", text)):
+        # An empty form of two quarters has its six months.
+        return False
+    return any(
+        sum(
+            bool(ONE_MONTH.fullmatch(str(cell)))
+            for row in sheet["rows"].get("fixed") or []
+            for cell in list(row.get("cells", {}).values())[:1]
+        )
+        > 2
+        for sheet in template["sheets"]
+    )
+
+
 def in_months(source):
     """The months of the years the user speaks of: "5 năm" is a loan of 60 months."""
     # Not "9%/năm", which is a rate.
@@ -1442,6 +1466,7 @@ def clean_values(template, raw, source, given, today, request=None):
             cleaner.with_plain_unit(clean, columns)
             without_money_counts(clean, columns, request)
             without_own_product(clean, request)
+            count_from_name(sheet, clean, request)
             kept = [v for v in clean.values() if v is not None]
             if len(kept) == 1 and is_total(kept[0]):
                 continue
@@ -1502,12 +1527,14 @@ def without_sum_row(rows, columns):
         row.get(key) for row in above for key in words
     ):
         return rows
-    fits = sums and all(
+    fits = [
         len(parts := [n[key] for n in map(_numbers_of, above) if key in n]) > 1
         and abs(sum(parts) - value) < 1
         for key, value in sums.items()
-    )
-    return above if fits else rows
+    ]
+    # A row called "Tổng" is one even when its sales stand under the price: 3.083 pieces at
+    # 240 million each (live 2027-01-02).
+    return above if fits and (all(fits) or (names and any(fits))) else rows
 
 
 def without_results(rows, sheet):
@@ -1535,6 +1562,13 @@ def without_results(rows, sheet):
             for key, value in held.items():
                 if key in costs - {one, two} and abs(value - held[one] * held[two]) < 1:
                     row[key] = None
+    for key in costs:
+        for price in {key for pair in pairs for key in pair} - costs:
+            both = [(row.get(key), row.get(price)) for row in rows]
+            if len(both) > 1 and all(cost and cost == other for cost, other in both):
+                # The price copied into the cost of every row: no product earns anything.
+                for row in rows:
+                    row[key] = None
 
 
 def without_own_product(row, request):
@@ -1548,6 +1582,55 @@ def without_own_product(row, request):
             for key, value in row.items():
                 if type(value) in (int, float) and value == total:
                     row[key] = None
+
+
+# Rice "10 kg" at 250.000 is one sack; "10 ram" at 70.000 are ten.
+MEASURES = {
+    "kg",
+    "g",
+    "gr",
+    "gam",
+    "gram",
+    "lit",
+    "l",
+    "ml",
+    "m",
+    "m2",
+    "m3",
+    "cm",
+    "mm",
+}
+MEASURES |= {"tan", "ta", "yen", "can", "inch", "gb", "tb", "w"}
+
+
+def count_from_name(sheet, row, request):
+    """Move "10 ram" out of the name "Giấy A4 10 ram" when the row counts one "ram".
+
+    Ten reams at 70.000 came to 70.000 (live 2027-01-02).
+    """
+    for column in sheet["columns"]:
+        pair = _PRODUCT.fullmatch(str(column.get("formula") or ""))
+        if not pair or row.get(pair[1]) not in (None, 1):
+            continue
+        count = next(c for c in sheet["columns"] if c["key"] == pair[1])
+        if count.get("formula") or count.get("kind") not in ("int", "number"):
+            continue
+        for key, name in row.items():
+            found = isinstance(name, str) and re.fullmatch(
+                r"(.*\w)\s+(\d{1,5})\s+(\w+)", name.strip()
+            )
+            # A pack of 48 sold by the carton keeps its name: its unit is another.
+            if (
+                found
+                and fold(found[3]) not in MEASURES
+                and int(found[2]) not in _numbers_of(row).values()
+                and fold(found[3]) in {fold(v) for v in row.values() if type(v) is str}
+                and re.search(
+                    rf"(?<![\w.,]){found[2]}\s+{re.escape(found[3])}\b", request
+                )
+            ):
+                row[key], row[pair[1]] = found[1], int(found[2])
+                return
 
 
 def names_out_of_inputs(template, values, source):
@@ -1746,6 +1829,197 @@ def cycled(template, values):
             and all(row == rows[n % size] for n, row in enumerate(rows))
         ):
             return True
+    return False
+
+
+# "Tổng duyệt" and "Tổng kết" are items of a programme.
+RESULT_ROW = re.compile(
+    r"(?:tong (?:cong(?! ty)|chi|thu|doanh|von|tien|loi|gia tri)(?! ky)|loi nhuan|con lai|chenh lech)\b"
+)
+
+
+def result_rows(template, values):
+    """Whether rows of the table only name a result: "Tổng chi phí", "Lợi nhuận".
+
+    The income, the costs and the profit of 500 chickens became four jobs in a diary
+    (live 2027-01-02).
+    """
+    texts = [
+        [fold(text) for text in row.values() if type(text) is str]
+        for sheet in template["sheets"]
+        # Profit is a line of its own where two periods are compared.
+        if any(column.get("kind") == "money" for column in sheet["columns"])
+        for row in values["sheets"][sheet["id"]]["rows"]
+        if "row" not in row
+    ]
+    results = [any(map(RESULT_ROW.match, row)) for row in texts]
+    # A table that holds only results was given that way.
+    return any(results) and not all(results)
+
+
+def months_made_up(template, values, source):
+    """Whether figures stand under months that neither the user nor the last reply names.
+
+    The sales of three products were those of January, February and March (live 2027-01-02).
+    """
+    if re.search(r"\b(?:thang|quy|t\d{1,2}|months?|nam)\b", fold(source)):
+        return False
+    for sheet in template["sheets"]:
+        months = {
+            row.get("id")
+            for row in sheet["rows"].get("fixed") or []
+            for cell in list(row.get("cells", {}).values())[:1]
+            if ONE_MONTH.fullmatch(str(cell))
+        }
+        if any(
+            row.get("row") in months and _numbers_of(row)
+            for row in values["sheets"][sheet["id"]]["rows"]
+        ):
+            return True
+    return False
+
+
+INCOME = re.compile(r"\b(?:thu|doanh thu|tien ban)\b")
+OUTLAY = re.compile(r"\b(?:chi|chi phi|don gia|gia von)\b")
+SOLD = re.compile(
+    r"\b(?:ban|thu (?:duoc|ve))\b|\bdoanh thu\W{1,3}(?:(?:la|dat|duoc)\W)?\W*\d"
+)
+
+
+def sales_as_costs(template, values, source):
+    """Whether the sales the user names stand among the costs, and nothing was earned.
+
+    500 chickens sold at 120.000 were a cost of the diary, which then showed a loss of 60
+    million (live 2027-01-02).
+    """
+    said = fold(source)
+    if not source.isascii():
+        # "Bạn" sells nothing and "còn lại" is no profit.
+        own = unicodedata.normalize("NFC", source).lower()
+        said = re.sub(r"\b(?:ban|lai)\b", " ", said)
+        said += " ban" * bool(re.search(r"\bbán\b", own))
+        said += " lai" * bool(re.search(r"\b(?:lãi|lời)\b", own))
+    said = said.replace("con lai", " ")
+    if not SOLD.search(said) or not re.search(r"\b(?:doanh thu|loi nhuan|lai)\b", said):
+        return False
+    for sheet in template["sheets"]:
+        money = [c for c in asked_columns(sheet) if c.get("kind") == "money"]
+        titles = {column["key"]: fold(column["title"]) for column in money}
+        earned = {key for key, title in titles.items() if INCOME.search(title)}
+        spent = {key for key, title in titles.items() if OUTLAY.search(title)} - earned
+        rows = values["sheets"][sheet["id"]]["rows"]
+        filled = {key for row in rows for key in titles if row.get(key)}
+        if earned and filled & spent and not filled & earned:
+            return True
+    return False
+
+
+def in_hours(template, values, source):
+    """Whether days the user counts would stand under titles that say hours.
+
+    Live 2027-01-02: 26 days at 300.000 were told as 26 hours.
+    """
+    said = fold(source)
+    if re.search(r"\b(?:gio|tieng|hours?)\b|\d ?h\b", said) or "ngay" not in said:
+        return False
+    days = {float(n) for n in re.findall(r"\b(\d+) ngay\b", said)}
+    return any(
+        row.get(column["key"]) in days
+        for sheet in template["sheets"]
+        for column in sheet["columns"]
+        if column.get("kind") in ("int", "number")
+        and re.search(r"\bgio\b", fold(column["title"]))
+        for row in values["sheets"][sheet["id"]]["rows"]
+    )
+
+
+DAY_WAGE = re.compile(
+    r"\bluong (?:(?:mot|moi|1) )?ngay (?:la )?\d"
+    r"|\bluong\b[^,;.]{0,25}?\d[\d.,]* ?(?:k|nghin|ngan|trieu|tr|dong|d)? ?"
+    r"(?:/|mot|moi|1) ?ngay\b"
+)
+
+
+def wages_of_a_day(template, values, source):
+    """Whether the wage of a day would stand, or be left out, in a table of monthly wages.
+
+    Live 2027-01-02: "lương ngày 300 nghìn làm 26 ngày" became 300.000 for the whole month,
+    and another time every wage was empty.
+    """
+    said = fold(source)
+    if not DAY_WAGE.search(said) or re.search(
+        r"\bluong (?:co ban|cung|thang)\b|(?:/ ?|mot |moi |1 )thang\b", said
+    ):
+        return False
+    return any(
+        values["sheets"][sheet["id"]]["rows"]
+        for sheet in template["sheets"]
+        for column in sheet["columns"]
+        if column.get("kind") == "money"
+        and re.fullmatch(r"luong (?:thang|co ban|cung)", fold(column["title"]))
+    )
+
+
+def one_list(template, values, source=""):
+    """Whether a table made to cross two things got rows that name only one of them.
+
+    The pupils of four classes became five sheets of months and goods, all but one empty
+    (live 2027-01-02).
+    """
+    cross = template.get("pivot")
+    if not cross:
+        return False
+    period = cross.get("period") or {}
+    across = {cross["column"]}
+    if re.search(r"\b(?:thang|ngay|quy|tuan)\b|\d/\d", fold(source)):
+        # A month nobody spoke of is the model's own.
+        across |= {period.get("month"), period.get("day")}
+    rows = values["sheets"][cross["data"]]["rows"]
+    return bool(rows) and not any(
+        row.get(key) is not None for row in rows for key in across
+    )
+
+
+def idle(template, values, source, today):
+    """Whether a result the user names stays empty for want of figures they do not have.
+
+    The marks of two subjects stood as two tests of one, and the average the user asked for
+    waited for the exams (live 2027-01-02). An amount that waits for its price is no such case.
+    """
+    said, cells = " ".join(plain_words(source)), None
+    for sheet in template["sheets"]:
+        given = values["sheets"][sheet["id"]]["rows"]
+        columns = {column["key"]: column for column in sheet["columns"]}
+        counts = [k for k, c in columns.items() if c.get("kind") in ("int", "number")]
+        if not any(type(row.get(k)) in (int, float) for row in given for k in counts):
+            # Only names so far: the user fills in the rest.
+            continue
+        for place, column in enumerate(sheet["columns"], 1):
+            title = plain_words(column["title"])[:2]
+            named = len(title) == 2 and f" {' '.join(title)} " in f" {said} "
+            twins = [plain_words(c["title"])[:2] == title for c in sheet["columns"]]
+            if sum(twins) > 1:
+                # "Chi phí" is no name of “Chi phí một đơn”.
+                continue
+            if not given or not column.get("formula") or not named:
+                continue
+            read = {*re.findall(r"\{(\w+)", column["formula"])} & {*columns}
+            empty = [
+                columns[key].get("kind")
+                for key in read
+                if not columns[key].get("formula")
+                and all(row.get(key) in (None, "") for row in given)
+            ]
+            if not empty or "money" in empty:
+                continue
+            cells = cells or Results(workbook(template, values), today)
+            first = Page(sheet, values).first
+            shown = [
+                cells.shown(sheet["name"], first + at, place)
+                for at in range(len(given))
+            ]
+            if all(value in (None, "") for value in shown):
+                return True
     return False
 
 

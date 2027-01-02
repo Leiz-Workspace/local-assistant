@@ -10701,6 +10701,7 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
   - Câu trả lời dài và mức `balanced`, `deep` qua khóa API bị cắt giữa chừng.
   - Khi Google cần đăng nhập lại, model tìm web thay cho lịch của người dùng.
 - **Soát lại:** bốn lượt soát độc lập tìm thêm 60 lỗi trong chính các sửa đổi này, ví dụ: một phép lũy thừa rất lớn hoặc một bảng chấm công rộng có thể làm máy chủ đứng, một lệnh gài viết như dòng nhật ký không bị hỏi, một mục ghi nhớ bị xóa cả phần còn đúng. Đã sửa, mỗi lỗi có test.
+- **Nạp:** PR #430 (`686da873`), app chính chạy từ 09:09 với unrestricted.
 - **Chưa thử:** Google (cần đăng nhập lại), micro thật. Các câu hỏi đóng mới chưa được đo lại với CORE.
 
 ## 2027-01-02 — Lời nhờ cho một câu không thành ghi nhớ lâu dài (ADR-255 §2.4)
@@ -10710,4 +10711,14 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Đo với unrestricted (`benchmarks/memory_facts wishes`, 48 tin nhắn mới):** lưu nhầm 1/30 lời nhờ một lần (trước 13/30), nhớ đủ 18/18 lời dặn lâu dài. Các bộ cũ như trước: `facts` 20/20 và 1/20, `changes` 12/12, `tuned` 39/40 và 0/40.
 - **Còn lại:** "giọng trẻ trung, trả lời bằng tiếng Anh" vẫn bị lưu.
 - **Test:** mọi test về bộ nhớ, 875 đạt.
-- **Chưa làm:** chưa đo trên core, chưa nạp vào app chính.
+- **Nạp:** PR #431 (`465ce0a5`), app chính chạy từ 09:31 với unrestricted. Thử trên web 4/4 đúng.
+- **Chưa làm:** chưa đo trên core.
+
+## 2027-01-02 — Tệp Excel mới luôn có biểu đồ người dùng xin (ADR-240 §6)
+
+- **Lỗi:** "có dòng tổng cộng và một biểu đồ cột" ra tệp không có biểu đồ, còn câu trả lời lại tả một biểu đồ. Chỉ một trong bốn cách tạo tệp Excel biết vẽ biểu đồ người dùng xin.
+- **Sửa:** ba cách còn lại dùng chung một bước vẽ. Không vẽ được thì app nói rõ. Các lỗi khác tìm ra khi đo nằm trong ADR.
+- **Soát lại:** bốn lượt soát độc lập, mọi lỗi xác nhận được đều đã sửa, trừ mục ghi ở "Còn lại" của ADR.
+- **Đo với unrestricted thật:** 24/24 câu ra tệp, 22/22 câu xin biểu đồ có biểu đồ, một biểu đồ trống (đã sửa). Đo lại bảy câu: sáu câu đạt, một câu mất tệp vì biểu đồ sai cú pháp (đã sửa). Chạy lại bốn câu: đều ra tệp có biểu đồ, một bảng lương sai số (đã sửa). Ba lượt bảng lương trên bản cuối: số đúng cả ba, biểu đồ vẽ đúng cột một lượt. Chi tiết và phần model còn sai nằm trong ADR.
+- **Test:** mọi test có liên quan, 10.852 đạt, 5 bỏ qua.
+- **Chưa làm:** chưa nạp vào app chính, chưa đo trên core.

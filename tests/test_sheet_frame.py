@@ -6,7 +6,11 @@ from openpyxl import load_workbook
 
 from src.application.services.office_plan_contract import validate_plan
 from src.application.services.plan_formulas import unused_amounts
-from src.application.services.sheet_frame import framed, moved
+from src.application.services.sheet_frame import (
+    framed,
+    moved,
+    with_titles_in_place,
+)
 from src.infrastructure.office_create_worker import build_xlsx
 
 ASKED = "bảng lương 3 người"
@@ -69,3 +73,17 @@ def test_an_amount_of_the_user_that_no_cell_holds_is_found():
     plan = validate_plan("xlsx", salaries())
     assert unused_amounts(plan, "lương 6 triệu, nghỉ một buổi trừ 50 nghìn") == [50000]
     assert unused_amounts(plan, "lương 6 triệu") == []
+
+
+def test_the_name_of_the_file_is_no_title_of_a_column():
+    """Live 2027-01-02: every title stood one column too far right."""
+    rows = [["Monthly Rainfall 2027", "Month", "Rain"], ["Jan", 20], ["Feb", 35]]
+    plan = dict(title="Monthly Rainfall 2027", sheets=[dict(name="Rain", rows=rows)])
+    assert with_titles_in_place(plan)["sheets"][0]["rows"][0] == [
+        "Month",
+        "Rain",
+    ]
+    rows[1:] = [["Jan", 20, None], ["Feb", 35, None]]
+    assert with_titles_in_place(plan) is plan
+    plan["title"] = "Mưa"
+    assert with_titles_in_place(plan) is plan

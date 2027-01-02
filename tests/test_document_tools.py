@@ -212,6 +212,36 @@ async def test_docx_turn_plans_once_builds_and_stores_a_new_artifact(store, capl
 
 @needs_sandbox
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chart",
+    [
+        {"type": "column", "data": "B2:B3,C2:C3", "categories": "A2:A3"},
+        {"type": "column", "data": "B3:B2"},
+        {"type": "column", "data": "B2"},
+        {"type": "rainbow", "data": "B2:B3"},
+    ],
+)
+async def test_a_chart_that_cannot_be_read_does_not_cost_the_file(store, chart, caplog):
+    """Live 2027-01-02: a range of two parts was refused twice, and no file came."""
+    (sheet,) = WORKBOOK_PLAN["sheets"]
+    plan = {**WORKBOOK_PLAN, "sheets": [{**sheet, "charts": [chart]}]}
+    with caplog.at_level(logging.WARNING):
+        outcome = await run_turn(tools_for(store, Planner(plan)), "/xlsx bảng chi phí")
+    assert outcome.state == "done", outcome.code
+    assert outcome.result["charts"] == 0 and outcome.result["formulas"] == 1
+    assert "chat_tool_charts_dropped" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_bad_table_is_still_refused_with_its_own_reason(store):
+    (sheet,) = WORKBOOK_PLAN["sheets"]
+    plan = {**WORKBOOK_PLAN, "sheets": [{**sheet, "author": "x"}]}
+    outcome = await run_turn(tools_for(store, Planner(plan)), "/xlsx bảng chi phí")
+    assert (outcome.state, outcome.code) == ("failed", "plan_invalid")
+
+
+@needs_sandbox
+@pytest.mark.asyncio
 async def test_xlsx_md_and_csv_turns_store_their_files(store):
     """/xlsx, /md and /csv each store one verified artifact of their type."""
     owner = uuid4()

@@ -76,3 +76,14 @@ def test_an_amount_is_written_in_figures_and_words():
 )
 def test_a_unit_said_once_belongs_to_the_whole_list(text, spelled):
     assert with_units(text) == spelled
+
+
+def test_a_count_after_an_amount_is_no_part_of_it():
+    """Live 2027-01-02: "350 nghìn 24 ngày" stood in a payroll as 350.240."""
+    assert amounts("Nam 350 nghìn 24 ngày, Lan 280 nghìn 25 ngày") == {350_000, 280_000}
+    assert amounts("vay 15 triệu 3 tháng") == {15_000_000}
+    assert amounts("350 nghìn 24") == {350_000}
+    assert 2_500_000 in amounts("2 triệu 5") and 10_500 in amounts("10 nghìn 5")
+    assert amounts("350 nghìn 500 ngày") == {350_500}
+    for said in ("ăn 3 triệu 5 Nam trả", "ăn 3 triệu 5 Lan trả", "trả 3 triệu 5 ngay"):
+        assert 3_500_000 in amounts(said)

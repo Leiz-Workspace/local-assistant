@@ -474,3 +474,96 @@ def test_a_percentage_of_one_item_is_taken_of_that_item():
     line = next(r for r in rows if r[1] == "Hao hụt (8%)")
     formulas = [cell["formula"] for cell in line if type(cell) is dict]
     assert len(formulas) == 1 and re.fullmatch(r"=[A-Z]2\*8%", formulas[0])
+
+
+def fund(*labels, **names):
+    """Income and spending of a class as a list of two parts."""
+
+    def item(name, amount):
+        return dict(
+            name=name, unit=None, quantity=None, price=None, amount=amount, note=None
+        )
+
+    row = dict(rate=None, of=None, amount=None, count=None, kind="total")
+    return dict(
+        fits=True,
+        language="vi",
+        title="Quỹ lớp",
+        item_title="Khoản",
+        priced=False,
+        sections=[
+            dict(
+                name=names.get("first", "Phần thu"),
+                items=[item("Hội phí", 6), item("Ủng hộ", 2)],
+            ),
+            dict(
+                name=names.get("second", "Phần chi"),
+                items=[item("Quà", 3), item("Photo", 1)],
+            ),
+        ],
+        rows=[dict(row, label=label) for label in labels],
+    )
+
+
+def test_what_is_left_of_a_fund_is_its_income_less_its_spending():
+    """Live 2027-01-02: "Còn lại" was the income and the spending added up."""
+    rows = cost_sheet.workbook(fund("Còn lại"))["sheets"][0]["rows"]
+    assert rows[-1][2]["formula"].lstrip("=") == "C5-C9"
+    rows = cost_sheet.workbook(fund("Còn lại", first="Phần chi", second="Phần thu"))
+    assert rows["sheets"][0]["rows"][-1][2]["formula"].lstrip("=") == "C9-C5"
+    rows = cost_sheet.workbook(fund("Tổng cộng", first="Đợt 1", second="Đợt 2"))
+    assert rows["sheets"][0]["rows"][-1][2]["formula"].lstrip("=") == "C5+C9"
+    told = cost_sheet.faults(fund("Còn lại", first="Đợt 1", second="Đợt 2"), "quỹ lớp")
+    assert any("something taken off" in fault for fault in told)
+
+
+def test_amounts_the_user_gave_must_stand_with_an_item():
+    bill = fund("Tổng cộng")
+    for section in bill["sections"]:
+        for item in section["items"]:
+            item["amount"] = None
+    for request, open_ in (
+        ("thuê sân 5 triệu, đồ ăn 12 triệu", True),
+        ("điện 500k, nước 200k", True),
+        ("tiệc năm 2027 cho 1200 người", False),
+        ("tiệc năm 2027, ngân sách 50.000.000", False),
+        ("ngân sách từ 20 triệu đến 25 triệu", False),
+        ("MST 0312345678, điện thoại 0912345678", False),
+    ):
+        assert cost_sheet.unpriced(bill, request) is open_, request
+
+
+def test_income_and_spending_have_two_named_parts():
+    sections = cost_sheet.list_schema("Excel thu chi quỹ lớp")["properties"]["sections"]
+    assert sections["maxItems"] == 2
+    assert "Phần chi" in sections["items"]["properties"]["name"]["enum"]
+    assert (
+        cost_sheet.list_schema("chi phí tiệc")["properties"]["sections"]["maxItems"]
+        == 1
+    )
+    for label in ("Tổng cộng", "Tồn cuối"):
+        rows = cost_sheet.workbook(fund(label))["sheets"][0]["rows"]
+        assert rows[-1][2]["formula"].lstrip("=") == "C5-C9"
+
+
+def test_a_weekday_or_details_are_no_fund():
+    for request, fund_of in (
+        ("6 khoản chi phí cho tiệc sinh nhật thứ Bảy", False),
+        ("báo giá chi tiết 8 hạng mục, thứ Hai", False),
+        ("Excel thu chi quỹ lớp", True),
+        ("excel thu chi quy lop", True),
+    ):
+        assert cost_sheet.of_a_fund(request) is fund_of
+
+
+def test_a_reserve_of_a_fund_lessens_what_is_left():
+    bill = fund("Còn lại")
+    bill["rows"] = [
+        dict(
+            kind="reserve", label="Dự phòng", rate=10, amount=None, of=None, count=None
+        ),
+        *bill["rows"],
+    ]
+    rows = cost_sheet.workbook(bill)["sheets"][0]["rows"]
+    assert rows[-2][2]["formula"] == "=C9*10%"
+    assert rows[-1][2]["formula"] == "=C5-C9-C10"

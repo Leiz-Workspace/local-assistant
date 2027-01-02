@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import copy
 import re
+import unicodedata
 
 from src.application.services.file_claim_guard import fold
 from src.application.services.office_plan_contract import column_letters
 from src.application.services.plan_formulas import RATE
+from src.application.services.vietnamese_money import AMOUNT, amounts
 
 MOST_ITEMS, MOST_SECTIONS, MOST_ROWS = 60, 8, 12
 TEXT_CHARS = 160
@@ -44,7 +46,7 @@ TASK = (
     "total, a reserve, a discount or a tax. Money already advanced, what is still owed and "
     "the share of each person are such rows too. false for anything else: wages of several "
     "people, months or periods beside each other, a loan or savings plan, a profit statement, "
-    "income and spending, debts of several people, the cost price of several products made of "
+    "debts of several people, the cost price of several products made of "
     "the same parts, stock levels, a list of people, a comparison, or when the user names another "
     "column than unit, quantity, unit price, amount and note. When false, leave sections and "
     "rows empty.\n"
@@ -57,7 +59,10 @@ TASK = (
     "knows the subject would, never 'Khoản 1' or 'Hạng mục 1'. Give exactly as many items as "
     "the user asks for, or 4 to 8 in each part when the user gives no number, and let them "
     "cover the whole subject, not one side of it. A reserve, a tax, a "
-    "discount or a total is never an item.\n"
+    "discount or a total is never an item. What one fund, event or trip takes in and spends "
+    "is such a list too, when no months stand beside each other: two parts named after income "
+    "('Phần thu') and spending ('Phần chi'), and a total named after what is left ('Còn "
+    "lại'), which the host works out as income less spending.\n"
     "Numbers: a quantity, price or amount is null unless the user gave it. Never estimate. "
     "'65.000' in Vietnamese is 65000, '1,2 triệu' is 1200000. What every person gets (a drink, "
     "a meal, a gift) has the number of people as its quantity.\n"
@@ -212,8 +217,16 @@ def list_schema(request):
         # With a name to fill in, the model wrote the first of several parts: six costs of a
         # tour were all costs of its bus.
         sections["items"]["properties"]["name"] = {"enum": [""]}
+        if of_a_fund(request):
+            named = (
+                ["Income", "Spending"]
+                if is_english(request)
+                else ["Phần thu", "Phần chi"]
+            )
+            sections["maxItems"] = 2
+            sections["items"]["properties"]["name"] = {"enum": ["", *named]}
         count = asked_count(request)
-        if count:
+        if count and sections["maxItems"] == 1:
             limits = {"minItems": count, "maxItems": count}
             sections["items"]["properties"]["items"] |= limits
     return schema
@@ -251,6 +264,81 @@ def without_repeated_rows(bill):
     return bill
 
 
+# What may be spent, and the far end of a range, is the amount of no item.
+LIMIT_WORD = re.compile(
+    r"\b(?:ngân sách|kinh phí|tối đa|không quá|khoảng|tầm|dưới|từ|đến|tới|budget)"
+    r"\W*(?:là )?\W*$|\d\s*(?:triệu|tr|nghìn|k|đồng|đ)?\s*[-–]\s*$"
+)
+
+
+def told_amounts(text):
+    """The amounts of money a request states, one for each time: "5 triệu", "200k"."""
+    found = []
+    for match in AMOUNT.finditer(text):
+        values, figure = amounts(match[0]), match[1]
+        bare = not match[2] and not match[4]
+        if not values or (bare and max(values) < 10_000):
+            # 2027 is a year and 1.200 a number of guests.
+            continue
+        if bare and (figure[0] == "0" or (figure.isdigit() and len(figure) > 8)):
+            # A telephone number or a tax code.
+            continue
+        if not LIMIT_WORD.search(text[: match.start()].lower()):
+            found.append(values)
+    return found
+
+
+def unpriced(bill, request):
+    """Whether the amounts the user gave stand with no item.
+
+    "Thuê sân 5 triệu, đồ ăn 12 triệu" came as three names with empty cells (live 2027-01-02).
+    """
+    if any(i["price"] is not None or i["amount"] is not None for i in items_of(bill)):
+        return False
+    held = {row["amount"] for row in bill["rows"]}
+    return len([values for values in told_amounts(request) if not values & held]) > 1
+
+
+LEFT_OVER = re.compile(
+    r"\b(?:con lai|con du|con thua|tien con|so du|du cuoi|ket du|chenh lech|loi nhuan|ton quy|"
+    r"ton cuoi|balance|remaining|left over|profit)\b"
+)
+EARNED = re.compile(r"\b(?:thu|thu nhap|doanh thu|income|revenue|receipts?)\b")
+SPENT = re.compile(r"\b(?:chi|chi phi|chi tieu|spending|expenses?|costs?)\b")
+
+
+def of_a_fund(request):
+    """Whether the user tells of what comes in and what goes out.
+
+    "Thứ Bảy" and "chi tiết" are neither, which only the accents tell.
+    """
+    if request.isascii():
+        said = fold(request)
+        return bool(EARNED.search(said) and SPENT.search(said))
+    said = unicodedata.normalize("NFC", request).lower()
+    return bool(
+        re.search(r"\b(?:thu|doanh thu|income|revenue)\b", said)
+        and re.search(r"\b(?:chi(?! tiết| nhánh)|spending|expenses?)\b", said)
+    )
+
+
+def spent_parts(bill):
+    """The names of the parts that lessen what the others bring in, for "Còn lại".
+
+    Live 2027-01-02: what is left of a fund was its income and its spending added up.
+    """
+    shown = [row["label"] for row in bill["rows"] if row["kind"] in SHOWN]
+    names = [s["name"] for s in bill["sections"] if s["items"]]
+    spent = [n for n in names if SPENT.search(fold(n)) and not EARNED.search(fold(n))]
+    earned = [n for n in names if EARNED.search(fold(n)) and not SPENT.search(fold(n))]
+    if spent and earned and len(spent) + len(earned) == len(names):
+        return spent
+    kinds = {row["kind"] for row in bill["rows"]}
+    if kinds & {*TAKEN, "profit"} or not shown:
+        return None
+    return [] if LEFT_OVER.search(fold(shown[-1])) else None
+
+
 def faults(bill, request):
     """What the list has wrong, in words for a second try."""
     found, items = [], items_of(bill)
@@ -282,6 +370,13 @@ def faults(bill, request):
         found.append("the same item is repeated")
     if any(not item["name"].strip() for item in items):
         found.append("an item has no name")
+    if unpriced(bill, request):
+        found.append("no item has its amount, and the user gave them")
+    if spent_parts(bill) == []:
+        found.append(
+            "what is left needs something taken off: name one part after income ('Phần thu') "
+            "and one after spending ('Phần chi'), or add the row that is taken off"
+        )
     rates = [row["rate"] for row in bill["rows"] if row["rate"] is not None]
     missing = sorted(asked_rates(request) - set(rates))
     if missing:
@@ -443,6 +538,7 @@ def workbook(bill):
         # The model named the first column like one of the host's own.
         item_title = titles[1] = words[1]
     table, number, parts = Table(titles, amount), 0, []
+    spent = spent_parts(bill) or []
     sections = [section for section in bill["sections"] if section["items"]]
     for section in sections:
         name = section["name"].strip()
@@ -476,17 +572,23 @@ def workbook(bill):
                 name = name[0].lower() + name[1:]
             table.line(f"{part} {name}".strip(), money(whole, bold=True), bold=True)
             whole = table.cell()
-        parts.append(whole)
-    table.reached = "+".join(parts)
-    write_summary(table, bill["rows"], words)
+        parts.append(("-" if section["name"] in spent else "+") + whole)
+    # What comes in stands first: "=C7-C12".
+    table.reached = "".join(sorted(parts, key=lambda part: part[0] == "-"))[1:]
+    outlay = "+".join(part[1:] for part in parts if spent and part[0] == "-")
+    outlay = f"({outlay})" if "+" in outlay else outlay
+    write_summary(table, bill["rows"], words, outlay)
     return {
         "title": bill["title"].strip() or words[11],
         "sheets": [{"name": words[11], "header": True, "rows": table.rows}],
     }
 
 
-def write_summary(table, rows, words):
-    """The rows under the list: each percentage is of the amount reached above it."""
+def write_summary(table, rows, words, outlay=""):
+    """The rows under the list: each percentage is of the amount reached above it.
+
+    ``outlay`` is the spending of a fund: what is added to it lessens what is left.
+    """
     rows = list(rows)
     last = [place for place, row in enumerate(rows) if row["kind"] != "per_unit"][-1:]
     if last and rows[last[0]]["kind"] not in SHOWN:
@@ -509,12 +611,12 @@ def write_summary(table, rows, words):
             table.line(label, money(f"{table.base()}/{row['count']:g}"))
         elif row["rate"] is None:
             table.line(label, money(value=row["amount"]))
-            table.reached += ("-" if kind in TAKEN else "+") + table.cell()
+            table.reached += ("-" if kind in TAKEN or outlay else "+") + table.cell()
         else:
             rate = f"{row['rate']:g}%"
             if not RATE.search(label):
                 shown = rate.replace(".", ",") if words is WORDS["vi"] else rate
                 label += f" ({shown})"
-            of = table.items.get(fold(row.get("of") or "").strip())
+            of = table.items.get(fold(row.get("of") or "").strip()) or outlay
             table.line(label, money(f"{of or table.base()}*{rate}"))
-            table.reached += ("-" if kind in TAKEN else "+") + table.cell()
+            table.reached += ("-" if kind in TAKEN or outlay else "+") + table.cell()

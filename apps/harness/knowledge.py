@@ -27,6 +27,7 @@ from src.application.services import plan_review, turn_record, writing_templates
 from src.application.services.fetch_provenance import page_excerpt, request_terms
 from src.application.services.file_claim_guard import CAPITALS, fold
 from src.application.services.harness_settings import internet_on
+from src.application.services.sheet_charts import NOT_DRAWN
 from src.application.services.source_check import warns
 from src.application.services.vietnamese_money import amounts
 
@@ -1032,6 +1033,7 @@ SHOWN_NOTES = (
     "Chưa đối chiếu lại được bản viết xong",
     "Mới đối chiếu với nguồn ",
     plan_review.UNSOURCED_PEOPLE,
+    NOT_DRAWN,
 )
 
 

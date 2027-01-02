@@ -40,6 +40,7 @@ from src.application.services import (
     file_answers,
     deck_outlines as outlines,
     own_claims,
+    plan_charts,
     plan_formulas,
     plan_totals,
     sheet_frame,
@@ -909,10 +910,10 @@ def typed_result_lines(call, kind, plan):
     ]
 
 
-def with_page(decoded, request):
+def with_page(decoded, request, charted=False):
     """(The workbook plan with its name and a grid around each table, the rows it moved)."""
     language = "en" if cost_sheet.is_english(request) else "vi"
-    page, offsets = sheet_frame.framed(decoded, request, language)
+    page, offsets = sheet_frame.framed(decoded, request, language, charted)
     try:
         validate_plan("xlsx", page)
     except OfficePlanError:
@@ -920,6 +921,27 @@ def with_page(decoded, request):
         return decoded, {}
     # A line of the answer names no sheet when there is only one.
     return page, {None: next(iter(offsets.values()), 0), **offsets}
+
+
+def as_in_file(plan, page, offsets):
+    """The plan told as it stands in the file, under the name the host put on top.
+
+    The rows went by their place before the move and a chart by its place after it.
+    """
+    placed = {sheet["name"]: sheet for sheet in validate_plan("xlsx", page)["sheets"]}
+    sheets = [
+        {
+            **sheet,
+            "charts": placed[sheet["name"]]["charts"],
+            "above": offsets.get(sheet["name"], 0),
+            "rows": [
+                [sheet_frame.moved_cell(cell, sheet["name"], offsets) for cell in row]
+                for row in sheet["rows"]
+            ],
+        }
+        for sheet in plan["sheets"]
+    ]
+    return {**plan, "sheets": sheets}
 
 
 def workbook_lines(call, plan):
@@ -1066,6 +1088,24 @@ def without_other_phones(kind, decoded, source):
     )
 
 
+FROM_REPLY = re.compile(
+    r"\b(?:ket qua|bang|so lieu|thong tin|noi dung|cau tra loi|tong hop|phan tich)"
+    r"(?: \w+){0,2} (?:do|nay|tren|vua roi|vua xong|vua tra loi)\b"
+    r"|\bfrom (?:that|this|the (?:result|table|answer))\b"
+)
+
+
+def from_reply(call):
+    """Whether the file is to hold what the last reply says, which gives figures."""
+    replies = [m["content"] for m in call.messages if m["role"] == "assistant"]
+    asked = plan_review.fold(plan_review.read_words(owner_request(call)))
+    return (
+        bool(replies)
+        and FROM_REPLY.search(asked) is not None
+        and len(re.findall(r"\d[\d.,]*", replies[-1])) > 3
+    )
+
+
 async def write_plan(tools, owner, call, kind, images, chosen=None):
     """Ask CORE once for the typed plan and validate it; every failure is a finite code."""
     inference = planner(tools)
@@ -1091,11 +1131,11 @@ async def write_plan(tools, owner, call, kind, images, chosen=None):
     if found:
         messages = noted_messages(messages, READ_NOTE)
 
-    async def ask(task):
+    async def ask(task, files=True):
         raw, _ = await inference.plan(
             task,
             schema=schema,
-            evidence=(*call.evidence, *found),
+            evidence=(*call.evidence, *found) if files else (),
             now=tools.clock(),
         )
         return raw
@@ -1123,11 +1163,19 @@ async def write_plan(tools, owner, call, kind, images, chosen=None):
                     decoded = plan_formulas.without_broken_formulas(decoded)
             try:
                 return decoded, validate_plan(kind, decoded)
-            except OfficePlanError as error:
-                if "workbook_chart" not in (getattr(error, "check", "") or ""):
+            except OfficePlanError:
+                # A sound table is kept whatever is wrong with its charts: the host draws
+                # the one asked for. "B2:B6,C2:C6" cost the whole file (live 2027-01-02).
+                plan = None
+                with contextlib.suppress(
+                    OfficePlanError, AttributeError, KeyError, TypeError
+                ):
+                    bare = plan_formulas.without_charts(decoded)
+                    plan = validate_plan(kind, bare)
+                if plan is None:
                     raise
             LOGGER.warning("chat_tool_charts_dropped tool_call_id=%s", call.identifier)
-            decoded = plan_formulas.without_charts(decoded)
+            return bare, plan
         return decoded, validate_plan(kind, decoded, allow_images=bool(images))
 
     retried = False
@@ -1149,7 +1197,12 @@ async def write_plan(tools, owner, call, kind, images, chosen=None):
                     kind,
                 )
                 retried = True
-                raw = await ask(compact_messages(messages))
+                # "Từ kết quả đó" means the last reply, which is in the messages: with the
+                # 300 rows behind it both plans ran too long (live 2027-01-02).
+                raw = await ask(
+                    compact_messages(messages),
+                    kind != "xlsx" or not from_reply(call),
+                )
             try:
                 decoded, plan = check(raw)
             except OfficePlanError as error:
@@ -1265,6 +1318,8 @@ async def cost_plan(tools, call):
         cost_sheet.asked_rates(source),
         cost_sheet.counts(source) | cost_sheet.numbers(source),
     )
+    if cost_sheet.unpriced(bill, request):
+        return None
     decoded = map_content(
         "xlsx",
         plan_review.one_line_titles(cost_sheet.workbook(bill)),
@@ -1576,11 +1631,20 @@ def plan_faults(call, kind, decoded, plan, now=None):
                 + ". Write the whole plan again. Put each rate in the formulas that need it, for "
                 'example "=[^Số dư]*0.4%" for the interest on the balance of the row above.'
             )
+        untitled = plan_charts.untitled(plan)
+        if untitled:
+            note += (
+                "\n\nHost note: these sheets of the previous plan begin with an item and have "
+                "no row of titles: "
+                + "; ".join(untitled[:4])
+                + ". Write the whole plan again with the titles of the columns in the first row; "
+                "the first item is then in row 2, and every formula and chart range counts so."
+            )
         return note, sum(
             map(
                 len,
                 (
-                    *(faults, empty, unread, typed, bare, unknown),
+                    *(faults, empty, unread, typed, bare, unknown, untitled),
                     *(unused, spread, short, blank, rates),
                 ),
             )
@@ -2074,18 +2138,18 @@ def row_cells(row, limit, letters=False):
     return text + (" | …" if len(row) > limit else "")
 
 
-def preview_lines(rows, header, first=2):
+def preview_lines(rows, header, first=2, above=0):
     """The first rows of one table, shown as rows, so the answer never has to infer its shape.
 
     ``first`` is the number of the row after the first one: 2 as in a sheet, 1 for a document
-    table with titles, whose title row is not counted.
+    table with titles, whose title row is not counted. ``above`` rows stand over the table.
     """
     if not rows:
         return []
     width = max(len(row) for row in rows)
-    label = f"Dòng 1 (bảng rộng {width} cột)"
+    label = f"Dòng {1 + above} (bảng rộng {width} cột)"
     if header:
-        label = "Dòng 1, tiêu đề cột" if first == 2 else "Tiêu đề cột"
+        label = f"Dòng {1 + above}, tiêu đề cột" if first == 2 else "Tiêu đề cột"
         label += f" (bảng rộng {width} cột)"
     # Each title carries its column letter, so a list of titles is not miscounted.
     lines = [f"  {label}: " + row_cells(rows[0], PREVIEW_COLUMNS, letters=header)]
@@ -2100,7 +2164,7 @@ def preview_lines(rows, header, first=2):
         ]
         if blank:
             lines.append("  Cột chưa có dữ liệu: " + " | ".join(blank))
-    for number, row in enumerate(body[:PREVIEW_ROWS], first):
+    for number, row in enumerate(body[:PREVIEW_ROWS], first + above):
         lines.append(f"  Dòng {number}: " + row_cells(row, PREVIEW_ROW_CELLS))
     if len(body) > PREVIEW_ROWS:
         lines.append(f"  … (+{len(body) - PREVIEW_ROWS} dòng nữa)")
@@ -2116,7 +2180,7 @@ def column_letter(number):
     return letters
 
 
-def shape(rows, header, full=True):
+def shape(rows, header, full=True, above=0):
     """Rows and columns of one sheet, stated once where the answer reads first.
 
     The width also appears in the preview label, but CORE sometimes wrote a column count
@@ -2132,9 +2196,10 @@ def shape(rows, header, full=True):
         text += f" (cột A–{column_letter(width)})"
     if header and rows:
         rest = len(rows) - 1
-        text += ", dòng 1 là tiêu đề cột"
+        text += f", dòng {1 + above} là tiêu đề cột"
         if rest:
-            span = "dòng 2" if rest == 1 else f"dòng 2–{len(rows)}"
+            span = f"dòng {2 + above}"
+            span += f"–{len(rows) + above}" if rest > 1 else ""
             text += f", {span} là {rest} dòng nội dung"
     return text
 
@@ -2488,13 +2553,15 @@ def describe_plan(
             charts += len(sheet["charts"])
             lines.append(
                 f"- {sheet['name']}: "
-                f"{shape(sheet['rows'], sheet['header'], index < PREVIEW_SHEETS)}, "
+                f"{shape(sheet['rows'], sheet['header'], index < PREVIEW_SHEETS, sheet.get('above', 0))}, "
                 f"{sheet_formulas} công thức, {len(sheet['charts'])} biểu đồ"
             )
             if index < PREVIEW_SHEETS:
                 lines.extend(
                     budgeted(
-                        preview_lines(sheet["rows"], sheet["header"]),
+                        preview_lines(
+                            sheet["rows"], sheet["header"], above=sheet.get("above", 0)
+                        ),
                         spent,
                         preview_bytes,
                     )
@@ -2733,6 +2800,7 @@ async def planned_file(tools, owner, call, kind):
         )
         await keep_needed_pictures(planner(tools), call, owner_request(call))
     from apps.harness import (
+        chart_files,
         deck_designs,
         deck_rings,
         deck_shows,
@@ -2811,9 +2879,16 @@ async def planned_file(tools, owner, call, kind):
         raise
     if kind == "xlsx" and built is None:
         named = plan_formulas.with_typed_numbers(decoded)
+        named = sheet_frame.with_titles_in_place(named)
         named = sheet_names.with_readable_names(named, owner_request(call))
         if plan_formulas.unknown_names(plan):
             named = plan_formulas.without_unread(named)
+        checked = plan
+        if named is not decoded:
+            with contextlib.suppress(OfficePlanError):
+                checked = validate_plan(kind, named, allow_images=bool(images))
+        if len(checked["sheets"]) == len(named["sheets"]):
+            named = plan_charts.without_spare_charts(named, checked)
         if named is not decoded:
             with contextlib.suppress(OfficePlanError):
                 plan = validate_plan(kind, named, allow_images=bool(images))
@@ -2875,7 +2950,12 @@ async def planned_file(tools, owner, call, kind):
     page, offsets = decoded, {}
     if kind == "xlsx":
         cells = workbook_lines(call, plan)
-        page, offsets = with_page(decoded, owner_request(call))
+        decoded, plan, drawn, missing = await chart_files.with_asked_charts(
+            tools, call, decoded, plan
+        )
+        lines += missing
+        page, offsets = with_page(decoded, owner_request(call), drawn)
+        plan = as_in_file(plan, page, offsets)
         # The answer names a cell where the user finds it.
         lines += [sheet_frame.moved(line, None, offsets) for line in cells]
         if worked:

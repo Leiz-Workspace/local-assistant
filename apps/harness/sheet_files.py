@@ -6,13 +6,18 @@ as before.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
 
+import httpx
+
+from apps.api.services.llama_gateway import GatewayError
 from apps.harness import document_tools
 from apps.harness.core_pool import working
 from apps.harness.inference import IncompleteCompletion
+from src.application.ports.inference import InferenceFailure
 from src.application.services.creation_intent import named_documents
 from src.application.services import (
     cost_sheet,
@@ -240,28 +245,75 @@ async def replied(inference, template, values, results, request, now):
     return to_the_point(answer)
 
 
+OWN_WORK = re.compile(
+    r"\b(?:cần|phải|hãy|nên)\b[^.]*\b(?:tạo|lập|dựng)\b[^.]*\b(?:tệp|file|bảng)\b",
+    re.IGNORECASE,
+)
+
+
 def to_the_point(answer):
     """The sentences that hold a figure, when there are any: the others only comment on it."""
     sentences = re.split(r"(?<=[.!?])\s+(?=[^\W\d_])", answer)
+    # "Bạn cần tự tạo một tệp Excel mới" stood above the file (live 2027-01-02).
+    sentences = [one for one in sentences if not OWN_WORK.search(one)]
+    # The app draws the charts and says so: "bạn cần tự tạo biểu đồ" stood above one it drew.
+    sentences = [one for one in sentences if not sheet_charts.about_chart(one)]
     figures = [sentence for sentence in sentences if re.search(r"\d", sentence)]
     return " ".join(figures or sentences)
 
 
 async def charted(inference, template, values, request, now):
-    """The charts the user asks for, as the host will draw them, or {}."""
-    held = sheet_charts.choices(template, values)
-    if not held["values"]:
-        return {}
-    try:
-        answer = await asked(
+    """(The template with its own charts as asked, the charts to add, what to tell of them).
+
+    Raises when the user wants a chart this table cannot show: the plan the model writes
+    itself may still hold it. The host draws every chart.
+    """
+    kinds, today = sheet_charts.named_kinds(request), now.date() if now else None
+    offered = sheet_charts.open_kinds(request)
+    shown, figures = sheet_charts.filled(template, values, today)
+    keys = {s: {c["key"] for c in columns} for s, columns in shown.items()}
+    sheets = [
+        # A chart of the months that stay empty is none.
+        dict(
+            s, charts=[c for c in s.get("charts", ()) if keys[s["id"]] & {*c["values"]}]
+        )
+        for s in template["sheets"]
+    ]
+    template = dict(template, sheets=sheets)
+    held, answer = sheet_charts.choices(template, values, today), None
+    with contextlib.suppress(
+        *(TimeoutError, IncompleteCompletion, InferenceFailure, GatewayError),
+        *(httpx.HTTPError, ValueError, KeyError, TypeError),
+    ):
+        raw = await asked(
             inference,
-            sheet_charts.question(template, held, request),
-            sheet_charts.schema(held),
+            sheet_charts.question(held, request),
+            sheet_charts.schema(held, offered),
             now,
         )
-        return sheet_charts.specs(template, held, answer)
-    except (TimeoutError, IncompleteCompletion, ValueError, KeyError, TypeError):
-        return {}
+        if not raw["wanted"]:
+            bare = dict(template, sheets=[dict(s, charts=[]) for s in sheets])
+            return bare, {}, {}
+        drawn, left = {}, 0
+        if held["values"]:
+            drawn, left = sheet_charts.specs(
+                template, held, sheet_charts.as_told(raw, request)
+            )
+            drawn = sheet_charts.own_first(template, drawn, request)
+        answer = sheet_charts.without_own(template, drawn)
+    own = [chart for sheet in sheets for chart in sheet["charts"]]
+    if answer is None:
+        # The table is right and stays; only its chart waits.
+        missing = sheet_charts.undrawn(kinds, own) if own else [sheet_charts.NO_ANSWER]
+        if sheet_charts.is_refused(request):
+            missing = []
+        return template, {}, dict(others=own, missing=missing, figures=figures)
+    template, added, wished, others = answer
+    if not wished and not others:
+        raise OfficePlanError("chart_not_drawn")
+    missing = sheet_charts.undrawn(kinds, [*wished, *others], left)
+    about = dict(asked=wished, others=others, missing=missing, figures=figures)
+    return template, added, about
 
 
 async def same_meaning(inference, template, words, label, now):
@@ -429,6 +481,11 @@ async def own_columns(inference, template, request, now):
                 and f" {words} " in said
                 # "Kỳ quản lý tháng 1/2027" is what the file is for, no column.
                 and not re.search(r"\d", title)
+                # "Có dòng tổng" is the last row, not a column.
+                and not re.fullmatch(
+                    r"(?:dòng |hàng )?(?:tổng|tổng cộng|tổng số|tổng tiền|cộng|total)",
+                    title.lower(),
+                )
                 and not sheet_templates.has_place(template, title)
                 and not sheet_templates.has_place(template, one["words"])
             ):
@@ -626,9 +683,10 @@ async def templated_sheet(tools, call):
         templates = {
             key: sheet_templates.for_months(one, words)
             for key, one in templates.items()
+            if not sheet_templates.in_other_periods(one, words)
         }
         before = told_before(call, words)
-        wants_chart, undrawn = sheet_charts.about_chart(words), []
+        wants_chart = sheet_charts.about_chart(words)
         outcome, others = "other", dict(templates)
         # The templates are in Vietnamese.
         missing = []
@@ -650,11 +708,10 @@ async def templated_sheet(tools, call):
                     and " ".join(sheet_templates.plain_words(phrase)) not in added
                 ]
             # The host can draw a chart on any table with figures.
-            undrawn = [phrase for phrase in missing if sheet_charts.about_chart(phrase)]
             missing = [
                 phrase
                 for phrase in missing
-                if phrase not in undrawn
+                if not sheet_charts.about_chart(phrase)
                 and not sheet_templates.has_rate(template, phrase)
                 and not sheet_templates.has_place(template, phrase)
             ]
@@ -669,15 +726,35 @@ async def templated_sheet(tools, call):
                         one, held[0], before, now.date()
                     )
 
+                def too_special(one, held):
+                    return (
+                        sheet_templates.one_list(one, held[0], words)
+                        or sheet_templates.result_rows(one, held[0])
+                        or sheet_templates.in_hours(one, held[0], words)
+                        or sheet_templates.wages_of_a_day(one, held[0], words)
+                        or sheet_templates.sales_as_costs(one, held[0], words)
+                        or sheet_templates.months_made_up(
+                            one, held[0], f"{words}\n{before}"
+                        )
+                        or sheet_templates.idle(one, held[0], words, now.date())
+                    )
+
                 found = await filled(inference, call, template, now)
-                if found and refused(template, found):
+                if found and too_special(template, found):
+                    # CORE took a special table for plain figures; the ordinary plan names
+                    # its columns after them.
+                    found = None
+                elif found and refused(template, found):
                     # Four stalls to let stood empty in the meter readings of a home, and a
                     # table of monthly wages has no cell for the wage of a day.
                     other = others.get(
                         await picked(inference, others, words, now, before=before)
                     )
                     again = other and await filled(inference, call, other, now)
-                    if again and not refused(other, again):
+                    if again and too_special(other, again):
+                        # 26 days stood under "Số giờ thường" in the second table.
+                        found = None
+                    elif again and not refused(other, again):
                         template, found = other, again
                     elif (
                         len(found[6]) > 1
@@ -727,13 +804,18 @@ async def templated_sheet(tools, call):
                 and not amounts(item) & amounts("; ".join(values["left"]))
             ]
             lost += [item for item in small if item not in "; ".join(values["left"])]
-            own = any(sheet.get("charts") for sheet in template["sheets"])
-            if wants_chart and (undrawn or not own):
-                values["charts"] = await charted(
-                    inference, template, values, words, now
-                )
-                if undrawn and not values["charts"]:
-                    raise OfficePlanError("chart_not_drawn")
+            if wants_chart:
+                (
+                    template,
+                    values["charts"],
+                    values["about_charts"],
+                ) = await charted(inference, template, values, words, now)
+                # "Biểu đồ cột lương từng người" is no fact that the table has no cell for.
+                values["left"] = [
+                    text
+                    for text in values["left"]
+                    if not sheet_charts.about_chart(text) or re.search(r"\d", text)
+                ]
             decoded = sheet_templates.workbook(template, values)
             decoded["title"] = plan_review.readable_title(
                 decoded["title"], document_tools.request_text(call), request

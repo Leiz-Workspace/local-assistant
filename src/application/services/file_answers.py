@@ -92,8 +92,13 @@ def sheet_answer(template, values, lost=(), doubtful=(), results=(), reply=""):
     if results:
         told = [f"{name}: {value}" for name, value in results]
         lines.append(f"- Kết quả hiện tại: {listed(told, MOST_RESULTS)}.")
-    if charts := told_charts(values.get("charts") or {}):
-        lines.append(f"- Đã vẽ theo yêu cầu: {'; '.join(charts)}.")
+    about = values.get("about_charts") or {}
+    if charts := [*dict.fromkeys(told_charts(about.get("asked", ())))]:
+        later = "" if about.get("figures") else " (hiện hình khi bạn điền số)"
+        lines.append(f"- Đã vẽ theo yêu cầu: {'; '.join(charts)}{later}.")
+    if charts := told_charts(about.get("others", ())):
+        lines.append(f"- Biểu đồ có sẵn của mẫu: {'; '.join(charts)}.")
+    lines += [f"- {line}" for line in about.get("missing", ())]
     if left := values.get("left"):
         lines.append(
             "- **Mẫu không có ô riêng cho:** "
