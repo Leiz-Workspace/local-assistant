@@ -1,0 +1,25 @@
+:root { --bg: #17161c; --card: #201f27; --text: #ecebf0; --soft: #b3b1bd; --line: #3a3843; --red: #ff6b61; }
+@media (prefers-color-scheme: light) {
+  :root { --bg: #faf9fb; --card: #ffffff; --text: #1d1b22; --soft: #595664; --line: #dcd9e2; --red: #c2352b; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.65 system-ui, "Segoe UI", Ubuntu, sans-serif; }
+main, header, footer { max-width: 760px; margin: 0 auto; padding: 0 20px; }
+header { display: flex; align-items: center; gap: 14px; padding-top: 28px; }
+header img { width: 48px; height: 48px; border-radius: 12px; }
+header strong { font-size: 20px; }
+nav { margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 15px; }
+a { color: var(--red); text-underline-offset: 3px; }
+a:focus-visible { outline: 2px solid var(--red); outline-offset: 3px; }
+h1 { font-size: 34px; line-height: 1.25; margin: 44px 0 12px; }
+h2 { font-size: 21px; margin: 36px 0 8px; }
+p, li { max-width: 68ch; }
+li { margin: 6px 0; }
+.lead { font-size: 19px; color: var(--soft); }
+.date, footer { color: var(--soft); font-size: 15px; }
+.table { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; background: var(--card); font-size: 16px; }
+th, td { border: 1px solid var(--line); padding: 10px 12px; text-align: left; vertical-align: top; }
+section[lang="en"] { border-top: 1px solid var(--line); margin-top: 52px; }
+footer { border-top: 1px solid var(--line); margin-top: 52px; padding-top: 18px; padding-bottom: 40px; }
+@media (max-width: 560px) { header { flex-wrap: wrap; } nav { margin-left: 0; width: 100%; } h1 { font-size: 28px; } }

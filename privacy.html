@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quyền riêng tư – Aevra</title>
+<meta name="description" content="Aevra dùng, lưu và bảo vệ dữ liệu Google của người dùng thế nào.">
+<link rel="icon" href="favicon.ico">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<img src="icon-192.png" alt="">
+<strong>Aevra</strong>
+<nav aria-label="Trang"><a href="index.html">Giới thiệu</a><a href="privacy.html">Quyền riêng tư</a><a href="terms.html">Điều khoản</a></nav>
+</header>
+<main>
+
+<h1>Chính sách quyền riêng tư</h1>
+<p class="date">Cập nhật: 2 tháng 1 năm 2027</p>
+<p class="lead">Aevra chạy trên máy chủ riêng của người dùng. Nhà phát triển không có máy chủ trung gian và không nhận dữ liệu của người dùng.</p>
+<h2>Dữ liệu Google được truy cập</h2>
+<p>Chỉ khi người dùng kết nối tài khoản, Aevra xin quyền vào Gmail, Google Calendar, Drive, Docs, Sheets và Slides. Aevra chỉ đọc những thư, sự kiện hoặc tệp cần cho yêu cầu của người dùng.</p>
+<h2>Dữ liệu được dùng thế nào</h2>
+<ul>
+<li>Để trả lời câu hỏi và làm việc người dùng nhờ, trong cuộc trò chuyện đó.</li>
+<li>Model AI xử lý dữ liệu ngay trên máy chủ của người dùng.</li>
+<li>Thao tác tạo, sửa, gửi hoặc xóa chỉ chạy sau khi người dùng duyệt.</li>
+<li>Không dùng cho quảng cáo, không bán, và không dùng để huấn luyện model AI.</li>
+</ul>
+<h2>Dữ liệu được lưu ở đâu</h2>
+<ul>
+<li>Mã đăng nhập dài hạn của Google nằm trong kho bí mật (Vault) trên máy chủ của người dùng. Mã truy cập ngắn hạn chỉ ở trong bộ nhớ tạm.</li>
+<li>Cuộc trò chuyện được lưu trên máy chủ đó. Câu trả lời có thể chứa nội dung lấy từ Google.</li>
+<li>Nhật ký kỹ thuật ghi tên thao tác và kết quả, không ghi nội dung thư hay tệp.</li>
+</ul>
+<h2>Chia sẻ dữ liệu</h2>
+<p>Aevra không gửi dữ liệu Google cho nhà phát triển hay dịch vụ AI bên ngoài. Có hai trường hợp dữ liệu rời khỏi máy chủ:</p>
+<ul>
+<li>Người dùng duyệt một thao tác, ví dụ gửi thư cho một người.</li>
+<li>Một yêu cầu có cả bước tìm trên web: từ khóa tìm kiếm được gửi tới công cụ tìm kiếm, và có thể chứa vài chữ từ nội dung đang hỏi.</li>
+</ul>
+<h2>Xóa dữ liệu và ngắt kết nối</h2>
+<ul>
+<li>Trong Aevra, mở Plugins và bấm “Ngắt kết nối”: quyền bị thu hồi ở Google và mã đăng nhập đã lưu bị xóa.</li>
+<li>Cũng có thể thu hồi quyền ở <a href="https://myaccount.google.com/connections">trang tài khoản Google</a>.</li>
+<li>Người dùng có thể xóa từng cuộc trò chuyện. Bản sao lưu do người vận hành máy chủ tạo thì họ tự quản lý.</li>
+</ul>
+<h2>Cam kết với Google</h2>
+<p>Việc Aevra dùng thông tin nhận từ Google API tuân theo <a href="https://developers.google.com/terms/api-services-user-data-policy">Chính sách dữ liệu người dùng của dịch vụ Google API</a>, gồm cả yêu cầu về Giới hạn sử dụng (Limited Use).</p>
+<h2>Liên hệ</h2>
+<p>Gửi câu hỏi tại <a href="https://github.com/Leiz-Workspace/local-assistant/issues">trang mã nguồn của Aevra</a>. Trang đó công khai, xin đừng ghi thông tin riêng tư.</p>
+<section lang="en">
+<h2>Privacy policy in English</h2>
+<p>Aevra runs on its user's own server. The developer runs no server in between and receives no user data.</p>
+<p><strong>Access.</strong> Only after the user connects an account does Aevra ask for access to Gmail, Google Calendar, Drive, Docs, Sheets and Slides. It reads only the mail, events or files a request needs.</p>
+<p><strong>Use.</strong> The data is used to answer the user and to do what the user asks. The AI model runs on the user's own server. Actions that create, change, send or delete something run only after the user approves them. The data is never used for advertising, never sold and never used to train AI models.</p>
+<p><strong>Storage.</strong> The long-lived Google token is kept in a secrets store (Vault) on the user's server; short-lived access tokens stay in memory. Conversations are stored on that server, and answers may contain content from Google. Technical logs hold the name and outcome of an action, not the content of mail or files.</p>
+<p><strong>Sharing.</strong> Aevra sends no Google data to the developer or to outside AI services. Data leaves the server in two cases: when the user approves an action, such as sending a mail; and when a request also includes a web search, whose search words go to a search engine and may contain a few words of the content asked about.</p>
+<p><strong>Deletion.</strong> “Ngắt kết nối” (Disconnect) on the Plugins page revokes the access at Google and deletes the stored token. Access can also be revoked on the <a href="https://myaccount.google.com/connections">Google account page</a>. Conversations can be deleted one by one. Backups made by the operator of the server are managed by that operator.</p>
+<p><strong>Limited Use.</strong> Aevra's use of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+<p><strong>Contact.</strong> <a href="https://github.com/Leiz-Workspace/local-assistant/issues">Aevra's source code page</a>. It is public; please post no private information there.</p>
+</section>
+</main>
+<footer>Aevra là phần mềm mã nguồn mở theo giấy phép MIT. <a href="https://github.com/Leiz-Workspace/local-assistant">Mã nguồn</a> · <a href="https://github.com/Leiz-Workspace/local-assistant/issues">Liên hệ</a></footer>
+</body>
+</html>
