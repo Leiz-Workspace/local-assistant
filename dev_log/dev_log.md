@@ -10789,6 +10789,15 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Đo:** unrestricted, bảy bộ câu đều trên mức đạt, ngang trước khi sửa (`many` 18/20, trước là 19).
 - **Test:** 974 test về bộ nhớ đạt, gồm 41 test mới. 222 tệp có nhắc tới bộ nhớ hoặc đường chat: 11.410 đạt, 18 trượt: 16 test ở `test_browser_runtime` và `test_tts_voxtral_*` trượt sẵn trên máy này, 2 test do tệp test bị sửa trong lúc chạy, chạy lại đạt.
 - **Thử trong app riêng:** ba tin nhắn (gọi tên kèm "câu này bằng tiếng Anh", "Nhỏ em tôi dị ứng:", câu dài không dấu) đều giữ đủ ý.
+- **Đã nạp:** PR #441 (`bb0fdd66`), app chính từ 2027-01-02 22:36. Thử trên web 4/5 tin nhắn đúng; lỗi còn lại sửa ở mục "Danh sách và ngôn ngữ của ghi nhớ".
+
+## 2027-01-02 — Danh sách và ngôn ngữ của ghi nhớ (ADR-262 mục 9)
+
+- **Lỗi:** "dị ứng: tôm, cua, mực" bị cắt rời nên mất; ghi nhớ viết bằng tiếng Anh cho câu tiếng Việt; tóm tắt đọc sai câu không dấu; đoạn văn nhờ dịch hay tóm tắt bị lưu như chuyện của người dùng.
+- **Sửa:** các món trong danh sách ở cùng câu dẫn; app dặn rõ ngôn ngữ và không nhận dòng tiếng Anh cho câu tiếng Việt; tóm tắt chép nguyên dòng không dấu; văn bản sau "dịch …:", "tóm tắt …:" không thành ghi nhớ.
+- **Đo:** unrestricted, 20 câu mới có danh sách từ 14 lên 19 câu đúng; các bộ cũ ngang hoặc hơn trước (ADR-262 mục 9).
+- **Test:** 1.001 test về bộ nhớ đạt, gồm 27 test mới. 299 tệp test khác có dùng app: 17.786 đạt, 11 bỏ qua; không chạy `test_browser_runtime` và `test_tts_voxtral_*`, vốn trượt sẵn trên máy này.
+- **Thử trong app riêng:** bốn tin nhắn đều đúng, gồm câu em dị ứng, câu gọi tên kèm tiếng Anh, câu nhờ dịch và câu không dấu.
 - **Chưa làm:** chưa nạp vào app chính.
 
 ## 2027-01-02 — Phép tính không có chữ lấy luôn làm tên hội thoại (ADR-261 §4.5)

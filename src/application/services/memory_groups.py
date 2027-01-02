@@ -78,7 +78,7 @@ _ORDER_WORDS = frozenset(
 )
 
 
-def _is_order(part: str) -> bool:
+def is_order(part: str) -> bool:
     """Whether a part is only "Ghi nhớ giúp mình:", which leads to what follows it."""
     if not part.rstrip().endswith(":"):
         return False
@@ -90,7 +90,7 @@ def _is_order(part: str) -> bool:
 
 def without_orders(told: Sequence[str]) -> list[str]:
     """The told parts without "Ghi nhớ giúp mình:", which only leads to what follows it."""
-    kept = [part for part in told if not _is_order(part)]
+    kept = [part for part in told if not is_order(part)]
     return kept or list(told)
 
 

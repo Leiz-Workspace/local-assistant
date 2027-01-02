@@ -65,8 +65,10 @@ from src.application.services.memory_summary import (
     SUMMARY_SCHEMA,
     SummaryFailure,
     build_summary_messages,
+    entries_to_sum_up,
     parse_summary,
     summary_entries,
+    with_typed_entries,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -828,8 +830,10 @@ class MemoryJobs:
             return raw
 
         try:
-            raw = await self._background(call)
-            text = parse_summary(raw)
+            text = ""
+            if entries_to_sum_up(view.entries):
+                text = parse_summary(await self._background(call))
+            text = with_typed_entries(text, view.entries)
             self.store.set_summary(
                 owner, text, built_from_revision=view.entries_revision
             )

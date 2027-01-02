@@ -30,6 +30,7 @@ from src.application.services.memory_groups import (
     TYPED_LEADS,
     covers,
     group_of,
+    is_order,
 )
 from src.application.services.memory_policy import (
     FUNCTION_WORDS,
@@ -40,6 +41,7 @@ from src.application.services.memory_policy import (
     correction_cue,
     correction_target,
     cross_language_match,
+    fold,
     forget_intent,
     grounding_keys,
     idf_weights,
@@ -71,6 +73,9 @@ LINE_STATES = ("new", "in_update", "saved_already")
 MAX_AGAIN = 3
 MAX_OUTPUT_TOKENS = 512
 MAX_PARTS, PART_CHARS = 10, 300
+# The most words of one of several things in a row: "hải sản", "- sữa đậu nành".
+LIST_WORDS = 3
+_BULLET = re.compile(r"(?:[-*+•–]|\d{1,2}[.)])\s+")
 PARTS_OUTPUT_TOKENS = 160
 DUPLICATE_SIMILARITY = 0.8
 # A text the agent's memory.remember already saved or proposed in the same turn: the two
@@ -81,7 +86,9 @@ GATE_WORDS = 4
 
 # Words of an English sentence that are no Vietnamese syllables.
 _ENGLISH = re.compile(
-    r"\b(?:i|is|are|and|with|for|of|our|have|has|was)\b", re.IGNORECASE
+    r"\b(?:i|is|are|and|with|for|of|our|have|has|was|we|they|from|near|\w+n['’]t"
+    r"|\w+['’](?:m|s|re|ve|ll))\b",
+    re.IGNORECASE,
 )
 # First-person, naming and preference cues (section 7.2); a message with one of them, or of
 # at least GATE_WORDS words, or an explicit request to remember, is worth one extractor call.
@@ -315,20 +322,46 @@ def _joined(parts: Sequence[str]) -> list[str] | None:
     return parts
 
 
+def _in_list(before: str, piece: str, newline: bool, listing: bool) -> bool:
+    """Whether ``piece`` is one of the things in a row that ``before`` leads to or ends with.
+
+    "Nhỏ em tôi dị ứng:", "tôm, cua," and "mực. Tôi còn nợ" say nothing on their own, and the
+    allergy was lost (live 2027-01-02). "Ghi nhớ giúp mình:" leads to statements, not things.
+    """
+    bullet = _BULLET.match(piece)
+    words = len((piece[bullet.end() :] if bullet else piece).split())
+    if newline and not bullet or len(before) + len(piece) >= PART_CHARS:
+        return False
+    if before.endswith(":"):
+        return words <= LIST_WORDS and not is_order(before)
+    if bullet:
+        return listing and words <= LIST_WORDS
+    return before.endswith((",", ";")) and words <= (LIST_WORDS if listing else 1)
+
+
 def message_parts(text: str) -> list[str]:
     """The latest message cut at its commas, stops and lines, in at most MAX_PARTS parts.
 
-    Of one too long for them the first and the last parts stay: people write about
-    themselves before or after a text they paste.
+    Things in a row stay with the words that lead to them. Of a message too long for the parts
+    the first and the last ones stay: people write about themselves before or after a text
+    they paste.
     """
     parts: list[str] = []
-    text = (text or "").strip()
-    for piece in re.split(r"(?<=[,;:.?!])\s+|\n+", text):
-        if parts and len(parts[-1].split()) < 2:
-            parts[-1] = f"{parts[-1]} {piece}"
-        elif piece.strip():
-            # Typed without a comma, one statement may be longer than a part.
-            parts += textwrap.wrap(piece, PART_CHARS, break_on_hyphens=False)
+    listing = False
+    for line in re.split(r"\n+", (text or "").strip()):
+        for n, piece in enumerate(re.split(r"(?<=[,;:.?!])\s+", line.strip())):
+            if not piece:
+                continue
+            if parts and _in_list(parts[-1], piece, not n, listing):
+                listing = listing or parts[-1].endswith(":")
+                parts[-1] = f"{parts[-1]} {piece}"
+                continue
+            listing = False
+            if parts and len(parts[-1].split()) < 2:
+                parts[-1] = f"{parts[-1]} {piece}"
+            else:
+                # Typed without a comma, one statement may be longer than a part.
+                parts += textwrap.wrap(piece, PART_CHARS, break_on_hyphens=False)
     half = MAX_PARTS // 2
     parts = _joined(parts) or parts[:half] + parts[-half:]
     return [part[:PART_CHARS] for part in parts]
@@ -359,6 +392,41 @@ def build_parts_schema(parts: Sequence[str]) -> dict:
     }
 
 
+# "Dịch giúp mình:", "Sửa lỗi chính tả:"; "Dịch vụ của tôi:" and "Tóm tắt về mình:" are none.
+_TEXT_WORK = re.compile(
+    r"(?:(?:hay|ban|nho|giup|gium|ho|minh|toi|em|please|can|could|you) )*"
+    r"(?:dich(?! vu| benh)|tom tat(?! ve )|rut gon|viet lai|sua (?:\w+ ){0,3}?"
+    r"(?:loi|cau(?! thang)|doan|van ban|bai van|chinh ta|ngu phap)|translate|summari[sz]e(?! me)|rewrite"
+    r"|proofread|paraphrase|shorten|(?:correct|fix) (?:this|the|my))\b[^:]*:(?:\s|$)"
+)
+_STOPS = ".?!"
+
+
+def _text_to_work_on(parts: Sequence[str]) -> set[int]:
+    """The parts of a text the user gives to translate, correct or shorten, by their place.
+
+    CORE took "Tóm tắt: tôi sinh ra ở Nam Định, nay làm thợ mộc" for the user's own life in 4
+    of 10 such messages (measured 2027-01-02). The text ends with its first sentence, or where
+    its quotation does; what follows is judged as any other part.
+    """
+    given, closing = set(), None
+    for n, part in enumerate(parts):
+        text = part
+        if closing is None:
+            if not _TEXT_WORK.match(fold(part)):
+                continue
+            text = part.split(":", 1)[1].strip()
+            opens = (text or "".join(parts[n + 1 : n + 2]))[:1]
+            closing = {"“": "”", '"': '"', "«": "»"}.get(opens, _STOPS)
+            if len(text) < 2:
+                continue
+        given.add(n)
+        ends = " ,;" if closing == _STOPS else " ,;" + _STOPS
+        if text.rstrip(ends).endswith(tuple(closing)):
+            closing = None
+    return given
+
+
 def told_parts(raw, parts: Sequence[str]) -> tuple[list[str], list[str]]:
     """(The parts in which the user tells something, those by which something no longer holds)."""
     try:
@@ -374,7 +442,8 @@ def told_parts(raw, parts: Sequence[str]) -> tuple[list[str], list[str]]:
         )
     ):
         raise ExtractionFailure("invalid_output")
-    rows = [(kinds[str(n)], part) for n, part in enumerate(parts, 1)]
+    given = _text_to_work_on(parts)
+    rows = [(kinds[str(n + 1)], part) for n, part in enumerate(parts) if n not in given]
     told = [part for kind, part in rows if kind in TOLD_KINDS]
     return told, [part for kind, part in rows if kind == "to_forget"]
 
@@ -499,6 +568,18 @@ def lasting_wishes(raw, wishes: Sequence[str], parts: Sequence[str] = ()) -> lis
     return [part for part in wishes if part in lasting]
 
 
+def _vietnamese(text: str) -> bool:
+    """Whether the user surely typed this in Vietnamese; "xay nha o Long An" may be English."""
+    if _ENGLISH.search(text):
+        return text_language(text) == "vi"
+    return not text.isascii() or text_language(text) != "en"
+
+
+def _strange(line: str, group: Sequence[str]) -> bool:
+    """Whether CORE wrote an English line for what was typed in Vietnamese."""
+    return text_language(line) == "en" and _vietnamese(" ".join(group))
+
+
 def _several(groups: Sequence[Sequence[str]]) -> bool:
     """Whether the message tells something in more than one of its parts."""
     return sum(map(len, groups)) > 1
@@ -536,6 +617,9 @@ def build_extract_messages(
     elif told:
         parts += ["", "Write an entry for each of these parts of it:"]
         parts += [f"- {_quoted(part)}" for group in told for part in group]
+    if _vietnamese(" ".join(part for group in told for part in group)):
+        # "trả lời câu này bằng tiếng Anh" beside them made CORE write the entry in English.
+        parts += ["", "Write in Vietnamese."]
     rules = TOLD_LINES if several else TOLD_PART
     return [
         {"role": "system", "content": EXTRACT_INSTRUCTIONS.replace("{told}", rules)},
@@ -652,7 +736,14 @@ async def extract_entries(
     parsed = parse_extract_output(raw, editable)
     places = json.loads(raw)["add"]
     if not isinstance(places, dict):
-        return parsed
+        # The same parts again would get the same answer, so the user's words stand.
+        add = [
+            row | {"text": _typed_entry(groups[0])}
+            if groups and _strange(row["text"], groups[0])
+            else row
+            for row in parsed["add"]
+        ]
+        return {**parsed, "add": add[:1] if add != parsed["add"] else add}
     add, update, asked, kept = [], list(parsed["update"]), 0, 0
     rows = [places[line] for line in sorted(places, key=str)]
     for number, (row, group) in enumerate(zip(rows, groups)):
@@ -661,6 +752,7 @@ async def extract_entries(
         kept += row["state"] != "new"
         entry = {"kind": row.get("kind"), "text": row.get("text")}
         fits = entry["kind"] in KINDS and _text_item(entry["text"])
+        fits = fits and not _strange(entry["text"], group)
         if fits and group_of(entry["text"], groups) in (number, None):
             add.append(entry)
             continue
@@ -673,7 +765,7 @@ async def extract_entries(
                 )
             except ExtractionFailure:
                 pass
-        if alone and alone["add"]:
+        if alone and alone["add"] and not _strange(alone["add"][0]["text"], group):
             add.append(alone["add"][0])
         elif alone and alone["update"] and len(update) < MAX_UPDATE:
             taken = {item["id"] for item in update}
