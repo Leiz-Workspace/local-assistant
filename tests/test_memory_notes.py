@@ -9,12 +9,15 @@ import pytest
 from src.application.services import harness_memory
 from src.application.services.harness_memory import HarnessMemoryStore, MemoryError
 from src.application.services.memory_notes import (
+    APPLY_CHARS,
     FIELDS,
     NOTE_SCHEMA,
     build_note_messages,
     note_language,
     parse_note,
     said_because,
+    with_use,
+    without_use,
     write_note,
 )
 from src.application.services.memory_policy import MAX_NOTE_CHARS, normalize_note_text
@@ -24,10 +27,13 @@ LINE = "Là tổ trưởng khu phố 5."
 SAID = "Tôi là tổ trưởng khu phố 5 từ năm 2021, phụ trách 120 hộ, soạn giúp thông báo"
 
 
-def answer(details="", why="", apply=""):
-    row = dict(request="", why=why, reason="yes" if why else "no")
-    row |= dict(details=details, apply=apply)
+def answer(details="", why=""):
+    row = dict(request="", why=why, reason="yes" if why else "no", details=details)
     return json.dumps(row)
+
+
+def use(text):
+    return json.dumps({"apply": text})
 
 
 @pytest.fixture
@@ -44,15 +50,17 @@ def document(tmp_path, owner):
 
 
 def test_a_note_has_the_labels_of_its_language():
-    raw = answer(
-        "Làm từ năm 2021.", "", "Khi soạn thông báo, ghi là tổ trưởng khu phố 5."
-    )
-    assert parse_note(raw, LINE, SAID) == (
+    note = parse_note(answer("Làm từ năm 2021."), LINE, SAID)
+    raw = use("Khi soạn thông báo, ghi là tổ trưởng khu phố 5.")
+    assert with_use(LINE, note, raw) == (
         "Làm từ năm 2021.\n\n"
         "**Cách áp dụng:** Khi soạn thông báo, ghi là tổ trưởng khu phố 5."
     )
-    raw = answer("", "Why: they grew up with it.", "When giving a distance, use km.")
-    assert parse_note(raw, "Prefers metric units.", "I grew up with it") == (
+    line = "Prefers metric units."
+    note = parse_note(
+        answer("", "Why: they grew up with it."), line, "I grew up with it"
+    )
+    assert with_use(line, note, use("When giving a distance, use km.")) == (
         "**Why:** They grew up with it.\n\n"
         "**How to apply:** When giving a distance, use km."
     )
@@ -90,6 +98,8 @@ def test_a_reason_is_asked_about_once_more():
         replies, asked = [raw, *more], []
 
         async def ask(messages, schema, tokens):
+            if "apply" in schema["properties"]:
+                return use("")
             asked.append(messages[0]["content"])
             return replies.pop(0)
 
@@ -138,10 +148,39 @@ def test_a_sentence_the_user_did_not_say_is_left_out(details):
 
 def test_what_the_user_asks_for_is_neither_a_detail_nor_a_reason():
     said = "Mình dị ứng đậu phộng, nhớ tránh đậu phộng nhé, gợi ý món ăn sáng nhanh"
-    row = json.loads(answer("Gợi ý món ăn sáng.", "Tránh đậu phộng.", "Khi gợi ý món."))
+    row = json.loads(answer("Gợi ý món ăn sáng.", "Tránh đậu phộng."))
     row["request"] = "gợi ý món ăn sáng nhanh, tránh đậu phộng"
-    note = parse_note(json.dumps(row), "Bị dị ứng đậu phộng.", said)
-    assert note == "**Cách áp dụng:** Khi gợi ý món."
+    assert parse_note(json.dumps(row), "Bị dị ứng đậu phộng.", said) == ""
+
+
+def test_how_to_use_a_line_is_asked_without_the_request():
+    line = "Mẹ bị huyết áp cao, không ăn mặn."
+    said = "Mẹ mình 66 tuổi, huyết áp cao, không ăn mặn. Gợi ý món tối dưới 30 phút"
+    old = "Hay chóng mặt.\n\n**Cách áp dụng:** Khi gợi ý món, chọn món nhạt."
+    replies = [answer("66 tuổi. Hay chóng mặt."), use("Khi nấu cho mẹ, nêm nhạt.")]
+    asked = []
+
+    async def ask(messages, schema, tokens):
+        asked.append(messages[0]["content"])
+        return replies.pop(0)
+
+    note = asyncio.run(write_note(ask, "fact", line, said, old=old))
+    assert note == (
+        "66 tuổi. Hay chóng mặt.\n\n**Cách áp dụng:** Khi nấu cho mẹ, nêm nhạt."
+    )
+    # Live 2027-01-02: "under 30 minutes" became what the mother's food has to be.
+    assert "30 phút" in asked[0] and "30 phút" not in asked[1]
+    assert f"{line} 66 tuổi. Hay chóng mặt." in asked[1]
+    # The use of the line as it was is not told as a detail of the new one.
+    assert "chọn món nhạt" not in asked[0] and "Hay chóng mặt." in asked[0]
+    assert without_use("**How to apply:** When cooking.") == without_use("") == ""
+
+
+@pytest.mark.parametrize(
+    "raw", ["cut off", use(""), use("Khi nấu, mời 12 người."), None]
+)
+def test_a_use_the_host_cannot_stand_behind_leaves_the_note(raw):
+    assert with_use(LINE, "Phụ trách 120 hộ.", raw) == "Phụ trách 120 hộ."
 
 
 def test_a_line_that_quotes_the_user_needs_no_note():
@@ -174,7 +213,7 @@ def test_the_question_carries_the_users_words_as_data():
         in build_note_messages("Plays chess.", "I play chess")[0]["content"]
     )
     assert set(NOTE_SCHEMA["required"]) == {*FIELDS, "reason"}
-    assert sum(FIELDS.values()) + 60 < MAX_NOTE_CHARS
+    assert sum(FIELDS.values()) + APPLY_CHARS + 60 < MAX_NOTE_CHARS
 
 
 def test_the_notes_of_two_lines_of_one_message_stay_apart():
@@ -184,7 +223,7 @@ def test_the_notes_of_two_lines_of_one_message_stay_apart():
     raw = answer(details, "Đọc trên điện thoại.")
 
     def write(line, other, *more):
-        replies = [raw, *more, answer(apply="Khi nói với họ, dùng dòng này.")]
+        replies = [raw, *more, use("Khi nói với họ, dùng dòng này.")]
         asked = []
 
         async def ask(messages, schema, tokens):

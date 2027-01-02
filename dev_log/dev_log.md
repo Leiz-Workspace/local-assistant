@@ -10761,4 +10761,14 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Đo:** unrestricted, `benchmarks/memory_facts many`: 18 câu chỉnh từ 2 lên 16 câu đạt; 20 câu giữ riêng đạt 19 ở lần đo đầu, 18 với bản cuối. Các bộ cũ đều trên mức đạt, `changes` vẫn 12/12.
 - **Test:** 934 test về bộ nhớ đạt. 214 tệp test có nhắc tới bộ nhớ: 9.768 đạt, 16 trượt ở `test_browser_runtime` và `test_tts_voxtral_*`, là các test trượt sẵn trên máy này vì thiếu môi trường.
 - **Thử trong app riêng:** ba tin nhắn ra đúng ba ghi nhớ đủ chi tiết; dời ngày thi thì ghi nhớ cũ được sửa, không sinh dòng mới.
+- **Đã nạp:** PR #437 (`69984c6f`), app chính từ 2027-01-02 20:20. Thử trên web 4/4 tin nhắn ra đúng ghi nhớ; hai lỗi nhỏ còn lại sửa ở mục "Dùng ghi nhớ đúng lúc".
+
+## 2027-01-02 — Dùng ghi nhớ đúng lúc (ADR-262 mục 7)
+
+- **Lỗi:** "Cách áp dụng" của ghi nhớ chép cả lời nhờ nhất thời ("nấu dưới 30 phút"); câu trả lời nhắc ghi nhớ không liên quan (hỏi ăn vặt cho mình mà nói tới huyết áp của mẹ).
+- **Sửa:** "Cách áp dụng" viết ở câu hỏi riêng, không thấy lời nhờ. Trước khi trả lời, model chọn ghi nhớ nào tin nhắn cần đến; sở thích và dị ứng luôn được gửi; câu hỏi lỗi thì gửi hết.
+- **Đo:** unrestricted, câu giữ riêng: Cách áp dụng 19/20; câu trả lời không nhắc thừa từ 9 lên 20 trên 20; chọn ghi nhớ 45 câu sót 0, thừa ở 4 câu. Thêm khoảng 0,7 đến 1,2 giây, chạy cùng lúc với câu hỏi về hội thoại cũ.
+- **Thử trong app riêng:** ghi nhớ về mẹ không còn "30 phút"; hỏi ăn vặt không còn nhắc tới mẹ.
+- **Còn lại:** nhờ món cho mẹ thì câu trả lời hay gán dị ứng của người dùng cho mẹ; có từ trước, chờ chủ dự án quyết định (ADR-262 mục 7).
+- **Test:** 221 tệp test có nhắc tới bộ nhớ hoặc đường chat: 11.369 đạt, 18 trượt. 2 trong số đó do thay đổi này, đã sửa và chạy lại đạt; 16 test còn lại ở `test_browser_runtime` và `test_tts_voxtral_*` trượt sẵn trên máy này. `benchmarks/tests`: 3.673 đạt, 1 trượt vì thiếu tệp riêng trong `data/backups`.
 - **Chưa làm:** chưa nạp vào app chính.

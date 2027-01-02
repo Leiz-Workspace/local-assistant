@@ -10,7 +10,7 @@ from apps.api.services.llama_gateway import LlamaGateway
 from apps.harness import inference as product_inference
 from apps.harness.inference import ProductInference
 from apps.harness.main import compose
-from apps.harness.request_intent import LOOKUP_QUESTION
+from apps.harness.request_intent import LOOKUP_QUESTION, NOTES_QUESTION
 from src.application.services import host_clock
 from src.application.services.assistant_prompt import (
     ANSWER_PERSONAL_NOTE,
@@ -268,9 +268,11 @@ def test_memory_and_instructions_reach_answers_and_decisions(
             },
         )
 
-    # The closed question on what to look up (ADR-246 §9) needs nothing about the user.
+    # The closed questions on what to look up (ADR-246 §9) and which memories the message needs
+    # (ADR-262 §7) are no answers, and carry neither block.
     def looks_up(item):
-        return item["fitted"][-1]["content"].startswith(LOOKUP_QUESTION)
+        questions = (LOOKUP_QUESTION, NOTES_QUESTION)
+        return item["fitted"][-1]["content"].startswith(questions)
 
     lookups = [item for item in captured_other if looks_up(item)]
     assert not any(item["memory"] or item["instructions"] for item in lookups)
