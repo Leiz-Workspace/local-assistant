@@ -10771,4 +10771,13 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Thử trong app riêng:** ghi nhớ về mẹ không còn "30 phút"; hỏi ăn vặt không còn nhắc tới mẹ.
 - **Còn lại:** nhờ món cho mẹ thì câu trả lời hay gán dị ứng của người dùng cho mẹ; có từ trước, chờ chủ dự án quyết định (ADR-262 mục 7).
 - **Test:** 221 tệp test có nhắc tới bộ nhớ hoặc đường chat: 11.369 đạt, 18 trượt. 2 trong số đó do thay đổi này, đã sửa và chạy lại đạt; 16 test còn lại ở `test_browser_runtime` và `test_tts_voxtral_*` trượt sẵn trên máy này. `benchmarks/tests`: 3.673 đạt, 1 trượt vì thiếu tệp riêng trong `data/backups`.
+- **Đã nạp:** PR #438 (`bb6a2c21`), app chính từ 2027-01-02 21:34.
+
+## 2027-01-02 — Model trả lời sai cũng không làm mất ghi nhớ (ADR-262 mục 8)
+
+- **Lỗi:** tám lỗi khi rà lại phần gom ý. Nặng nhất: model ghi nhầm "đã lưu rồi" thì dòng đó mất mà không báo; hỏi lại một dòng mà hỏng thì mất ghi nhớ của cả tin nhắn.
+- **Sửa:** app tự so với các ghi nhớ đang có trước khi tin model; dòng nào không có câu trả lời dùng được thì giữ nguyên lời người dùng. Tin nhắn dài không dấu được giữ đủ trong dòng và ghi chú. Lời dặn cho "câu này" không thành ghi nhớ. Bảng đủ tám lỗi ở ADR-262 mục 8.
+- **Đo:** unrestricted, bảy bộ câu đều trên mức đạt, ngang trước khi sửa (`many` 18/20, trước là 19).
+- **Test:** 974 test về bộ nhớ đạt, gồm 41 test mới. 222 tệp có nhắc tới bộ nhớ hoặc đường chat: 11.410 đạt, 18 trượt: 16 test ở `test_browser_runtime` và `test_tts_voxtral_*` trượt sẵn trên máy này, 2 test do tệp test bị sửa trong lúc chạy, chạy lại đạt.
+- **Thử trong app riêng:** ba tin nhắn (gọi tên kèm "câu này bằng tiếng Anh", "Nhỏ em tôi dị ứng:", câu dài không dấu) đều giữ đủ ý.
 - **Chưa làm:** chưa nạp vào app chính.
