@@ -10722,3 +10722,12 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Đo với unrestricted thật:** 24/24 câu ra tệp, 22/22 câu xin biểu đồ có biểu đồ, một biểu đồ trống (đã sửa). Đo lại bảy câu: sáu câu đạt, một câu mất tệp vì biểu đồ sai cú pháp (đã sửa). Chạy lại bốn câu: đều ra tệp có biểu đồ, một bảng lương sai số (đã sửa). Ba lượt bảng lương trên bản cuối: số đúng cả ba, biểu đồ vẽ đúng cột một lượt. Chi tiết và phần model còn sai nằm trong ADR.
 - **Test:** mọi test có liên quan, 10.852 đạt, 5 bỏ qua.
 - **Chưa làm:** chưa nạp vào app chính, chưa đo trên core.
+
+## 2027-01-02 — Mỗi ghi nhớ có nội dung, trang Memory hai cột (ADR-262)
+
+- **Yêu cầu:** chủ dự án muốn bộ nhớ và trang Memory giống hộp Memory của Claude Code.
+- **Nội dung:** mỗi ghi nhớ có thêm một ghi chú Markdown gồm chi tiết, Vì sao, Cách áp dụng. Model viết ở chế độ nền sau khi lưu, chỉ từ lời của người dùng; app bỏ câu có số hoặc tên lạ. Ghi chú được gửi kèm vào chat trong phần chỗ còn lại.
+- **Trang Memory:** danh sách một dòng bên trái, ghi chú bên phải với Sửa và Xóa. Công tắc, tóm tắt và xóa toàn bộ chuyển sang Cài đặt › Bộ nhớ.
+- **Đo:** unrestricted, `benchmarks/memory_facts notes`: 28/30 câu giữ riêng, 72/78 câu dùng để chỉnh. Lỗi lớn nhất tìm thấy khi thử thật: một tin nhắn sinh hai ghi nhớ thì ghi chú lẫn sang nhau; nay mỗi câu được hỏi "thuộc về dòng nào" trước khi ghi.
+- **Test:** 862 test Python về bộ nhớ và 1138 test JavaScript đạt; đã xem trang trên màn hình rộng, điện thoại, nền tối và nền sáng trong app riêng.
+- **Chưa làm:** chưa nạp vào app chính.

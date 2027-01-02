@@ -107,6 +107,26 @@ def test_add_patch_delete_and_revision_conflicts(memory_client):
     assert body["entries"] == [] and body["revision"] == deleted.json()["revision"]
 
 
+def test_a_note_is_added_edited_and_emptied(memory_client):
+    client, settings = memory_client
+    body = {"text": "Ăn chay", "kind": "preference", "body": "Từ 2020.\n\n- trừ Tết"}
+    created = client.post(
+        PREFIX + "/memory/entries", headers=bearer(settings), json=body
+    )
+    assert (
+        created.status_code == 201 and created.json()["entry"]["body"] == body["body"]
+    )
+    path = PREFIX + "/memory/entries/" + created.json()["entry"]["id"]
+    patched = client.patch(path, headers=bearer(settings), json={"body": "", "rev": 1})
+    assert patched.status_code == 200 and patched.json()["entry"]["body"] == ""
+    long = client.patch(
+        path, headers=bearer(settings), json={"body": "a" * 2001, "rev": 2}
+    )
+    assert long.status_code == 422 and code(long) == "memory_note_too_long"
+    state = client.get(PREFIX + "/memory", headers=bearer(settings)).json()
+    assert state["limits"]["max_note_chars"] == 2000 and state["writing"] is False
+
+
 def test_add_refusals_are_finite(memory_client):
     client, settings = memory_client
     secret = add(client, settings, "mật khẩu wifi là hunter2-correct-horse")

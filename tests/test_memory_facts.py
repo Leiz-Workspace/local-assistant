@@ -47,6 +47,26 @@ async def test_wishes_are_scored_by_whether_they_last():
     assert not texts & {row["text"] for row in ROWS["wishes_tuned"]}
 
 
+@pytest.mark.asyncio
+async def test_notes_are_scored_by_what_they_hold_and_by_their_reason(capsys):
+    row = {
+        "id": "x",
+        "line": "Ăn chay.",
+        "text": "Mình ăn chay từ 2020",
+        "has": ["2020"],
+    }
+    assert run.note_result(row | {"why": None}, "Từ 2020.")
+    assert not run.note_result(row | {"why": None}, "Từ 2020.\n\n**Vì sao:** vì khỏe.")
+    assert run.note_result(row | {"why": "khoe"}, "Từ 2020.\n\n**Vì sao:** vì khỏe.")
+    assert not run.note_result(row | {"why": None}, "")
+    empty = Core("", details="", why="", apply="")
+    line, passed = await run.measure_notes(empty, [row | {"why": None}])
+    assert line == "right 0/1" and not passed and "BAD" in capsys.readouterr().out
+    assert len(ROWS["notes"]) >= run.NOTES_RIGHT
+    texts = {row["text"] for row in ROWS["notes"]}
+    assert not texts & {row["text"] for row in ROWS["notes_tuned"]}
+
+
 def test_the_messages_of_changes_are_whole():
     rows = ROWS["changes"]
     assert len({row["id"] for row in rows}) == len(rows) >= run.CHANGES_RIGHT

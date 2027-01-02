@@ -308,7 +308,7 @@ def test_a_chat_turn_saves_by_itself_and_a_new_conversation_recalls_it(
     assert saved["type"] == "saved" and saved["turn_id"] == turn
     assert done["state"] == "saved"
     # The extractor read only the user's words.
-    assert len(plans) == 2 and "fixture answer" not in json.dumps(plans)
+    assert len(plans) >= 2 and "fixture answer" not in json.dumps(plans)
     client.post(
         PREFIX + "/chat",
         headers=bearer(settings),

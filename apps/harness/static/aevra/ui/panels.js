@@ -1,6 +1,5 @@
 /** Workspace panels: context, memory, skills, runs/jobs and plugins. */
 import { API, ApiError, api, describe, post, remove } from "../api.js";
-import { serviceReason } from "../capabilities.js";
 import { panelErrorText } from "../codes.js";
 import { esc, renderMarkdown } from "../markdown.js";
 import { PRESETS, isUuid, settings, updateSettings } from "../settings.js";
@@ -15,7 +14,7 @@ import { closeSkillsPanel, renderSkillsPanel } from "./skills_panel.js";
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 export const PANELS = {
   context: ["Context", "Context của hội thoại đang mở: token theo từng loại và tự động tóm tắt"],
-  memory: ["Memory", "Bộ nhớ của Aevra, tóm tắt và hướng dẫn tùy chỉnh"],
+  memory: ["Memory", "Điều Aevra nhớ về bạn, dùng trong mọi cuộc trò chuyện"],
   skills: ["Skills", "Skill SKILL.md của bạn và của workspace; gọi bằng /tên-skill"],
   runs: ["Runs / Jobs", "Task chỉ-đọc chạy nền và job tạo ảnh/video"],
   // The route keeps its old name: Google's login returns to #/panel/connectors.
@@ -59,22 +58,6 @@ function readWorkspace(root, id) {
 /** The per-conversation Context panel (ADR-208). */
 async function renderContext(root, current) {
   renderContextPanel(root, current);
-}
-
-/** Memory (ADR-207): the harness store's row from /status, with the PostgreSQL service as a diagnostic. */
-async function renderMemory(root, current) {
-  const status = await api("/status").catch((error) => {
-    if (error?.code === "session_required") throw error;
-    return {};
-  });
-  if (!current()) return;
-  await renderMemoryPanel(root, current, {
-    memoryRow: serviceReason("memory", status.memory),
-    memoryStatus: status.memory,
-    rowFor: (memory) => serviceReason("memory", memory),
-    serviceRow: serviceReason("memory_service", status.memory_service),
-    workspaceId: settings.workspace,
-  });
 }
 
 /** Reload the Memory panel in place after a memory change from chat or the feed. */
@@ -169,7 +152,7 @@ async function refreshRuns(root) {
   if ([...runs, ...generations].some((item) => !TERMINAL.has(item.state))) scheduleRuns(root, 2000);
 }
 
-const RENDERERS = { context: renderContext, memory: renderMemory, skills: renderSkills, runs: renderRuns, connectors: renderPluginsPanel };
+const RENDERERS = { context: renderContext, memory: renderMemoryPanel, skills: renderSkills, runs: renderRuns, connectors: renderPluginsPanel };
 
 /** Update the parts of an open panel that show settings, in place so focus and other content stay put. */
 export function refreshSettingsViews(name) {

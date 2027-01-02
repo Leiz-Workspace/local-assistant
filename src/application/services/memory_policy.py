@@ -21,6 +21,8 @@ ORIGINS = ("auto", "explicit", "owner_edit")
 GLOBAL_SCOPE = "global"
 SCOPE_PATTERN = re.compile(r"^(?:global|project:[0-9a-f-]{36})$")
 MAX_ENTRY_CHARS = 500
+# The Markdown note behind an entry (ADR-262).
+MAX_NOTE_CHARS = 2000
 
 # Tools whose output is not outside content: the host computes it, or it only creates a file
 # from the user's own request (capability registry; doc.create_pdf and deck.create_pptx were
@@ -177,6 +179,29 @@ def normalize_entry_text(text) -> str:
         raise MemoryError("memory_input_invalid")
     if len(value) > MAX_ENTRY_CHARS:
         raise MemoryError("memory_entry_too_long")
+    return value
+
+
+def normalize_note_text(text) -> str:
+    """Return the NFC Markdown of a note ("" for none), or raise a finite memory error.
+
+    Lines stay lines; other control characters and secrets are refused.
+    """
+    if not isinstance(text, str):
+        raise MemoryError("memory_input_invalid")
+    try:
+        text.encode("utf-8")
+    except UnicodeError:
+        raise MemoryError("memory_input_invalid") from None
+    value = unicodedata.normalize("NFC", text).replace("\r\n", "\n").replace("\r", "\n")
+    value = "\n".join(line.expandtabs(4).rstrip() for line in value.split("\n"))
+    value = re.sub(r"\n{3,}", "\n\n", value).strip()
+    if any(unicodedata.category(char) == "Cc" and char != "\n" for char in value):
+        raise MemoryError("memory_input_invalid")
+    if len(value) > MAX_NOTE_CHARS:
+        raise MemoryError("memory_note_too_long")
+    if secret_reason(value) is not None:
+        raise MemoryError("memory_secret_refused")
     return value
 
 

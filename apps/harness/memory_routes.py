@@ -26,7 +26,11 @@ from src.application.services.harness_memory import (
     MemoryError,
 )
 from src.application.services.main_profiles import main_profile
-from src.application.services.memory_policy import KINDS, MAX_ENTRY_CHARS
+from src.application.services.memory_policy import (
+    KINDS,
+    MAX_ENTRY_CHARS,
+    MAX_NOTE_CHARS,
+)
 from src.application.services.memory_prompt import render_memory
 
 LOGGER = logging.getLogger(__name__)
@@ -39,19 +43,21 @@ class MemoryEntryInput(Contract):
 
     text: str = Field(min_length=1, max_length=4000)
     kind: Kind
+    body: str = Field(default="", max_length=8000)
     scope_id: str = Field(default="global", max_length=64)
 
 
 class MemoryEntryPatch(Contract):
-    """A text and/or kind change, bound to the entry revision the owner edited."""
+    """A text, kind and/or note change, bound to the entry revision the owner edited."""
 
     text: str | None = Field(default=None, min_length=1, max_length=4000)
     kind: Kind | None = None
+    body: str | None = Field(default=None, max_length=8000)
     rev: int = Field(ge=1)
 
     @model_validator(mode="after")
     def require_change(self):
-        if self.text is None and self.kind is None:
+        if self.text is None and self.kind is None and self.body is None:
             raise ValueError("empty_patch")
         return self
 
@@ -118,10 +124,13 @@ def memory_body(request, service, owner, view) -> dict:
         "auto_save_available": auto_save_available(request, service),
         "entries": list(view.entries),
         "summary": summary,
+        # Whether notes of saved entries may still be on their way.
+        "writing": jobs is not None and jobs.writing(owner),
         "proposals": list(view.proposals),
         "limits": {
             "max_entries": MAX_ENTRIES,
             "max_entry_chars": MAX_ENTRY_CHARS,
+            "max_note_chars": MAX_NOTE_CHARS,
             "max_total_bytes": MAX_ENTRIES_BYTES,
         },
         "usage": dict(view.usage),
@@ -157,6 +166,7 @@ async def add_memory_entry(body: MemoryEntryInput, request: Request):
         body.kind,
         origin="owner_edit",
         scope_id=body.scope_id,
+        body=body.body,
     )
     view = memory_call(store.view, owner)
     return JSONResponse({"entry": entry, "revision": view.revision}, status_code=201)
@@ -164,11 +174,17 @@ async def add_memory_entry(body: MemoryEntryInput, request: Request):
 
 @router.patch("/memory/entries/{entry_id}")
 async def update_memory_entry(entry_id: UUID, body: MemoryEntryPatch, request: Request):
-    """Edit one entry's text and/or kind if it is still at the edited revision."""
+    """Edit one entry's text, kind and/or note if it is still at the edited revision."""
     owner, _ = await owner_service(request)
     store = require_store(request)
     entry, _ = memory_call(
-        store.update, owner, entry_id, text=body.text, kind=body.kind, rev=body.rev
+        store.update,
+        owner,
+        entry_id,
+        text=body.text,
+        kind=body.kind,
+        body=body.body,
+        rev=body.rev,
     )
     view = memory_call(store.view, owner)
     return {"entry": entry, "revision": view.revision}

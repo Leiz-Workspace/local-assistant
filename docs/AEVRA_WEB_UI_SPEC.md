@@ -30,6 +30,7 @@ Plain ES modules without a build step, all served same-origin from `apps/harness
 | `ui/chat.js` | Messages, tool cards, live agent steps, artifact chips and image thumbnails, reasoning block, statistics, copy/edit/regenerate/delete, version navigator, scroll-to-bottom |
 | `ui/preview.js` | Right-side artifact preview panel: page images, first rows as a table, escaped Markdown and text, SVG as an image |
 | `ui/panels.js` | Context, Memory, Skills, Runs / Jobs, Hooks / Plugins, and the dialog "Tệp đã gửi" |
+| `ui/memory_panel.js` / `ui/memory_settings.js` | The Memory page (ADR-262): one line per entry at the left, the chosen note at the right with its editor; and Cài đặt › Bộ nhớ with the two switches, the summary and the reset |
 | `ui/dom.js` | Safe element builder, icons, dialogs, menus, popovers, toasts |
 
 ## Layout and navigation
@@ -171,7 +172,7 @@ Settings › Internet và tệp (ADR-248) holds two choices for the whole instal
 
 ## UI states
 
-Hooks / Plugins lists, under "Dịch vụ cho chat", each backend service `/status` reports as `{enabled, chat, reason[, missing]}` (QW4): `web_search`, `retrieval`, `ingestion`, `files`, `memory`, and `mcp` in the Plugins / MCP card; the Memory panel shows the `memory` row too. `chat` is always `false` until a later stage wires a service into chat, so a reason is always present: `not_configured` (the opt-in flag is not exactly `1`; the row names the flag), `missing_service` (the flag is on but startup left the service out; `missing` is `database` when `DATABASE_URL` is unset, else `startup`), `not_wired` (the service runs in this process but chat does not call it; shown with a hollow dot, never as on) and `adr_pending` (MCP, class X in ADR-200). An unknown reason or a missing entry is shown as unknown, never as the server's text. `/status` reads only flags and `app.state`; it does not probe SearXNG, Qdrant or Postgres.
+Hooks / Plugins lists, under "Dịch vụ cho chat", each backend service `/status` reports as `{enabled, chat, reason[, missing]}` (QW4): `web_search`, `retrieval`, `ingestion`, `files`, `memory`, and `mcp` in the Plugins / MCP card; Cài đặt › Bộ nhớ shows the `memory` row too. `chat` is always `false` until a later stage wires a service into chat, so a reason is always present: `not_configured` (the opt-in flag is not exactly `1`; the row names the flag), `missing_service` (the flag is on but startup left the service out; `missing` is `database` when `DATABASE_URL` is unset, else `startup`), `not_wired` (the service runs in this process but chat does not call it; shown with a hollow dot, never as on) and `adr_pending` (MCP, class X in ADR-200). An unknown reason or a missing entry is shown as unknown, never as the server's text. `/status` reads only flags and `app.state`; it does not probe SearXNG, Qdrant or Postgres.
 
 Every panel renders loading, empty, error/session-expired and success states. Destructive operations require a confirmation dialog. A skill install whose review is missing or expired returns `review_required` ("Bản review đã hết hạn; hãy review lại.") instead of the generic skill denial. The API audit line logs the same status the client receives. `run_capacity` explains both limits: 8 runs per owner and 64 per server, finished ones included, until they are deleted in Runs / Jobs.
 

@@ -111,15 +111,16 @@ const { sanitize, DEFAULTS } = await import(`${AEVRA}/preferences.js`);
 const { storableMessage } = await import(`${AEVRA}/agent.js`);
 const store = await import(`${AEVRA}/store.js`);
 const { renderMemoryPanel, closeMemoryPanel } = await import(`${AEVRA}/ui/memory_panel.js`);
+const { memorySettingsView } = await import(`${AEVRA}/ui/memory_settings.js`);
 const { instructionsSettingsView, CHANGED_TEXT, CLI_EDIT } = await import(`${AEVRA}/ui/instructions_view.js`);
 const { createChatView } = await import(`${AEVRA}/ui/chat.js`);
 const { SETTINGS_SECTIONS } = await import(`${AEVRA}/settings.js`);
 const { PANELS } = await import(`${AEVRA}/ui/panels.js`);
 
 const {
-  applyMemoryEvent, createFeedFollower, createWorkspaceGate, defaultSystemPrompt, effectiveSystemPrompt, globalInstructionsText, groupEntries, looksExplicit,
-  memoryClient, memoryItemView, needsMigration, normalizeEntry, normalizeFeed, normalizeMemoryEvent, normalizeMemoryRecord, normalizeMemoryState,
-  normalizeProposal, runMigration, setItemStatus, shouldFollowFeed, storableMemory, summaryMeta, utf8Bytes, workspaceInstructionsText,
+  applyMemoryEvent, createFeedFollower, createWorkspaceGate, defaultSystemPrompt, effectiveSystemPrompt, globalInstructionsText, looksExplicit,
+  memoryClient, memoryItemView, needsMigration, newestFirst, normalizeEntry, normalizeFeed, normalizeMemoryEvent, normalizeMemoryRecord, normalizeMemoryState,
+  normalizeProposal, runMigration, savedAgo, setItemStatus, shouldFollowFeed, storableMemory, summaryMeta, utf8Bytes, workspaceInstructionsText,
   MAX_ENTRY_CHARS, MAX_INSTRUCTIONS_BYTES, MAX_MEMORY_ITEMS, TAINT_LINE, PROPOSE_LINE, WORKSPACE_GONE, DUPLICATE_SAVED,
 } = memory;
 
@@ -159,14 +160,14 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 // --- normalizers ----------------------------------------------------------------------------------
 
 test("an entry is kept only with a valid id, kind and 1..500 characters of text", () => {
-  assert.deepEqual(normalizeEntry(entry(1)), { id: ID(1), kind: "about_user", text: "Ghi nhớ 1", origin: "auto", created_at: NOW, updated_at: NOW, rev: 1 });
+  assert.deepEqual(normalizeEntry(entry(1)), { id: ID(1), kind: "about_user", text: "Ghi nhớ 1", body: "", conversation_id: null, origin: "auto", created_at: NOW, updated_at: NOW, rev: 1 });
   assert.equal(normalizeEntry(entry(1, { text: "x".repeat(MAX_ENTRY_CHARS) })).text.length, 500);
   for (const bad of [entry(1, { text: "x".repeat(MAX_ENTRY_CHARS + 1) }), entry(1, { text: "  " }), entry(1, { id: "nope" }), entry(1, { kind: "secret" }), null, [], "x"]) {
     assert.equal(normalizeEntry(bad), null, JSON.stringify(bad)?.slice(0, 60));
   }
   // Unknown origins and malformed revisions fall back instead of echoing server data.
-  const odd = normalizeEntry(entry(1, { origin: "<b>", rev: 0, created_at: "yesterday" }));
-  assert.deepEqual([odd.origin, odd.rev, odd.created_at], ["owner_edit", 1, null]);
+  const odd = normalizeEntry(entry(1, { origin: "<b>", rev: 0, created_at: "yesterday", body: 7, source: { conversation_id: "../x" } }));
+  assert.deepEqual([odd.origin, odd.rev, odd.created_at, odd.body, odd.conversation_id], ["owner_edit", 1, null, "", null]);
 });
 
 test("GET /memory normalizes to the panel state and a store-less server reads as disabled", () => {
@@ -299,9 +300,14 @@ test("the proposal card names why it needs approval and keeps buttons only while
 
 // --- panel helpers --------------------------------------------------------------------------------
 
-test("entries are grouped in the panel order and the summary meta follows its state", () => {
-  const groups = groupEntries([entry(1, { kind: "fact" }), entry(2), entry(3, { kind: "project" })].map(normalizeEntry));
-  assert.deepEqual(groups.map(([kind, label, items]) => [kind, label, items.length]), [["about_user", "Về bạn", 1], ["project", "Dự án", 1], ["fact", "Ghi chú", 1]]);
+test("entries stand newest first, their age is in words, and the summary meta follows its state", () => {
+  const list = [entry(1, { updated_at: "2026-12-01T00:00:00Z" }), entry(2, { updated_at: null, created_at: "2026-12-03T00:00:00Z" }), entry(3, { updated_at: "2026-12-02T00:00:00Z" })].map(normalizeEntry);
+  assert.deepEqual(newestFirst(list).map((item) => item.id), [ID(2), ID(3), ID(1)]);
+  const now = Date.parse(NOW);
+  const ages = [[0, "Vừa lưu"], [-5, "Vừa lưu"], [59, "Đã lưu 59 phút trước"], [60, "Đã lưu 1 giờ trước"], [1439, "Đã lưu 23 giờ trước"], [2 * 1440, "Đã lưu 2 ngày trước"]];
+  for (const [minutes, text] of ages) assert.equal(savedAgo(NOW, now + minutes * 60000), text);
+  assert.match(savedAgo(NOW, now + 40 * 86400000), /^Đã lưu ngày .*2026$/);
+  assert.equal(savedAgo("x"), "");
   assert.equal(summaryMeta({ text: "", state: "idle" }, 2), "Chưa có tóm tắt (cần ít nhất 3 ghi nhớ)");
   assert.match(summaryMeta({ text: "", state: "idle" }, 3), /^Chưa có tóm tắt;/);
   assert.equal(summaryMeta({ text: "x", state: "running" }, 5), "Đang tạo lại…");
@@ -345,7 +351,7 @@ test("memoryClient calls the ADR-207 routes with exact bodies and never builds a
   await client.migrate("cũ");
   await client.instructions(WS);
   assert.deepEqual(calls, [
-    ["post", "/memory/entries", { text: "Tên Minh", kind: "about_user" }],
+    ["post", "/memory/entries", { text: "Tên Minh", kind: "about_user", body: "" }],
     ["patch", `/memory/entries/${ID(1)}`, { text: "Tên Minh Anh", rev: 2 }],
     ["patch", `/memory/entries/${ID(1)}`, { kind: "fact", rev: 3 }],
     ["remove", `/memory/entries/${ID(1)}`, undefined],
@@ -624,135 +630,265 @@ test("a saved and an imported conversation keep a bounded memory record", async 
   await assert.rejects(store.importConversations(exported), /invalid_import/);
 });
 
-// --- the Memory panel -----------------------------------------------------------------------------
+// --- the Memory page (ADR-262) --------------------------------------------------------------------
 
 function texts(node) {
   return node.textContent;
 }
 
-async function panel(over = {}, { instructions = { global: globalView(), workspace: null, migrated_from_browser: false } } = {}) {
-  bodies = { "GET /memory": memoryBody(over), "GET /instructions": instructions };
+const byFocus = (root, key) => find(root, (node) => node.dataset.focus === key)[0];
+const items = (root) => find(root, (node) => node.className === "memory-item");
+const settled = async () => { for (let index = 0; index < 6; index += 1) await flush(); };
+
+/** Answer the open question: the dialog's button with this text. */
+function answerDialog(text) {
+  const buttons = find(document.body, (node) => node.tagName === "BUTTON" && node.textContent === text);
+  assert.ok(buttons.length, `a question with ${text} is open`);
+  const button = buttons.at(-1);
+  if (button.attrs.type !== "submit") return button.click();
+  let form = button;
+  while (form.tagName !== "FORM") form = form.parent;
+  form.dispatch("submit");
+}
+
+function type(root, id, value) {
+  const box = find(root, (node) => node.id === id)[0];
+  box.value = value;
+  box.dispatch("input");
+}
+
+const NOTE = "Từ năm 2021, phụ trách 120 hộ.\n\n**Cách áp dụng:** Khi soạn thông báo, ghi rõ khu phố.";
+
+async function panel(over = {}) {
+  bodies = { "GET /memory": memoryBody(over) };
   failures = {};
   requests = [];
   const root = new FakeEl("section");
   closeMemoryPanel();
-  await renderMemoryPanel(root, () => true, { memoryRow: { tone: "on", text: "bật, chat dùng được · 3 ghi nhớ" }, serviceRow: { tone: "off", text: "tắt · chưa cấu hình (cần DATABASE_URL)" } });
+  await renderMemoryPanel(root, () => true);
   return root;
 }
 
-test("the Memory panel shows the summary, toggles, grouped entries with origin chips, usage and AEVRA.md status", async () => {
-  assert.deepEqual(PANELS.memory, ["Memory", "Bộ nhớ của Aevra, tóm tắt và hướng dẫn tùy chỉnh"]);
-  const root = await panel();
-  const text = texts(root);
-  const headings = find(root, (node) => node.tagName === "H2").map((node) => node.textContent);
-  assert.deepEqual(headings, ["Tóm tắt bộ nhớ", "Bộ nhớ của Aevra", "Hướng dẫn tùy chỉnh"]);
-  assert.match(text, /Minh, kỹ sư\.\nThích trà xanh\./);
-  assert.match(text, /Cập nhật lúc /);
-  for (const label of ["Dùng bộ nhớ", "Aevra đọc các ghi nhớ này trong mọi cuộc trò chuyện", "Tự lưu", "Về bạn", "Sở thích", "Ghi chú", "3/200 ghi nhớ", "Thêm ghi nhớ", "Xóa toàn bộ bộ nhớ", "Tạo lại tóm tắt"]) assert.ok(text.includes(label), label);
-  const chips = find(root, (node) => node.dataset.origin).map((node) => node.textContent);
-  assert.deepEqual(chips, ["Tự lưu", "Bạn yêu cầu", "Bạn thêm/sửa"]);
-  assert.match(text, /AEVRA.md toàn cục: Đang dùng · 25 \/ 8192 byte/);
-  assert.match(text, /Dịch vụ memory PostgreSQL \(API\/CLI\): tắt · chưa cấu hình/);
-  // The settings link is a real panel action.
+test("the Memory page lists one line per entry, newest first, and shows the chosen note beside it", async () => {
+  assert.deepEqual(PANELS.memory, ["Memory", "Điều Aevra nhớ về bạn, dùng trong mọi cuộc trò chuyện"]);
+  await store.saveConversation({ id: CONV, title: "Họp khu phố", createdAt: 1, updatedAt: 1, currNode: null, preset: "auto", pinned: false });
+  const root = await panel({ entries: [
+    entry(1, { updated_at: "2026-12-01T10:00:00Z" }),
+    entry(2, { kind: "preference", origin: "explicit", text: "Thích trà xanh", updated_at: "2026-12-07T10:00:00Z" }),
+    entry(3, { text: "Là tổ trưởng khu phố 5", body: NOTE, updated_at: "2026-12-08T10:00:00Z", source: { conversation_id: CONV, turn_id: TURN } }),
+  ] });
+  assert.deepEqual(items(root).map(texts), ["Là tổ trưởng khu phố 5", "Thích trà xanh", "Ghi nhớ 1"]);
+  assert.deepEqual(items(root).map((item) => item.attrs["aria-current"]), ["true", "false", "false"]);
+  assert.equal(find(root, (node) => node.tagName === "H2")[0].textContent, "Là tổ trưởng khu phố 5");
+  const body = () => find(root, (node) => node.className.startsWith("memory-body"))[0].textContent;
+  // The note goes through the page's own Markdown.
+  assert.match(body(), /<strong>Cách áp dụng:<\/strong> Khi soạn thông báo/);
+  const link = find(root, (node) => node.tagName === "A")[0];
+  assert.deepEqual([link.attrs.href, link.textContent], [`#/chat/${CONV}`, "Họp khu phố"]);
+  assert.match(texts(root), /Đã lưu .+ · Về bạn · Tự lưu/);
+  // Another line: its note, no conversation of this browser, and a word for the missing text.
+  items(root)[1].click();
+  await settled();
+  assert.deepEqual(items(root).map((item) => item.attrs["aria-current"]), ["false", "true", "false"]);
+  assert.equal(find(root, (node) => node.tagName === "H2")[0].textContent, "Thích trà xanh");
+  assert.equal(find(root, (node) => node.tagName === "A").length, 0);
+  assert.match(texts(root), /Sở thích · Bạn yêu cầu/);
+  assert.match(body(), /chưa có nội dung chi tiết/);
+  // The foot names the state of auto-save and leads to its switch.
   const open = find(root, (node) => node.dataset.action === "open-settings");
-  assert.equal(open.length, 1);
-  assert.equal(open[0].dataset.section, "instructions");
-  assert.equal(open[0].textContent, "Mở trong Cài đặt");
-  // Every toggle is a labelled checkbox; every textarea and select has a label element.
-  const boxes = find(root, (node) => node.tagName === "INPUT" && node.attrs.type === "checkbox");
-  assert.equal(boxes.length, 2);
-  assert.ok(boxes.every((box) => box.parent.tagName === "LABEL"));
-  const labelled = new Set(find(root, (node) => node.tagName === "LABEL").map((node) => node.attrs.for).filter(Boolean));
-  for (const field of find(root, (node) => node.tagName === "TEXTAREA")) assert.ok(labelled.has(field.id), field.id);
-  for (const select of find(root, (node) => node.tagName === "SELECT")) assert.equal(select.parent.tagName, "LABEL");
+  assert.deepEqual(open.map((node) => [node.dataset.section, node.textContent]), [["memory", "Đổi trong Cài đặt"]]);
+  assert.match(texts(root), /3\/200 ghi nhớ/);
+  assert.match(texts(root), /Tự lưu đang bật\./);
   closeMemoryPanel();
 });
 
-test("panel toggles, add, edit and delete call the routes and reload", async () => {
+test("the page is open on the note on a phone, and Danh sách leads back", async () => {
   const root = await panel();
-  bodies["PUT /memory/settings"] = { settings: { use_memory: false, auto_save: true }, revision: 5 };
-  const use = find(root, (node) => node.dataset.focus === "use-memory")[0];
-  use.checked = false;
-  use.dispatch("change");
-  await flush(); await flush(); await flush();
-  assert.deepEqual(requests.find((item) => item.method === "PUT"), { method: "PUT", path: "/memory/settings", body: { use_memory: false, auto_save: true } });
-  assert.ok(requests.filter((item) => item.path === "/memory").length >= 2, "reloaded after the change");
-  // Add: the draft is trimmed and posted with its kind.
-  requests = [];
-  bodies["POST /memory/entries"] = { entry: entry(9), revision: 6 };
-  const area = find(root, (node) => node.id === "memory-add-text")[0];
-  area.value = "  Mình ở Đà Nẵng  ";
-  area.dispatch("input");
-  const select = find(root, (node) => node.id === "memory-add-kind")[0];
+  const page = () => find(root, (node) => node.className.startsWith("memory-page"))[0].className;
+  assert.equal(page(), "memory-page");
+  items(root)[1].click();
+  await settled();
+  assert.equal(page(), "memory-page open");
+  byFocus(root, "back").click();
+  await settled();
+  assert.equal(page(), "memory-page");
+  closeMemoryPanel();
+});
+
+test("adding and editing send the trimmed line, kind and note, and only what changed", async () => {
+  const root = await panel();
+  byFocus(root, "add").click();
+  await settled();
+  assert.ok(items(root).every((item) => item.attrs["aria-current"] === "false"));
+  for (const field of find(root, (node) => ["TEXTAREA", "SELECT"].includes(node.tagName))) {
+    assert.ok(find(root, (node) => node.tagName === "LABEL" && node.attrs.for === field.id).length, field.id);
+  }
+  type(root, "memory-edit-text", "  Mình ở Đà Nẵng  ");
+  type(root, "memory-edit-body", "Từ 2020.\n");
+  const select = find(root, (node) => node.id === "memory-edit-kind")[0];
   select.value = "fact";
   select.dispatch("change");
-  find(root, (node) => node.tagName === "FORM" && node.className === "memory-add")[0].dispatch("submit");
-  await flush(); await flush(); await flush();
-  assert.deepEqual(requests.find((item) => item.method === "POST")?.body, { text: "Mình ở Đà Nẵng", kind: "fact" });
-  // Edit: PATCH carries the edited revision and only what changed.
+  bodies["POST /memory/entries"] = { entry: entry(9), revision: 6 };
+  bodies["GET /memory"] = memoryBody({ entries: [entry(1), entry(9, { text: "Mình ở Đà Nẵng", body: "Từ 2020." })] });
   requests = [];
-  const edit = find(root, (node) => node.dataset.focus === `edit-${ID(1)}`)[0];
-  edit.click();
-  const editor = find(root, (node) => node.id === "memory-edit-text")[0];
-  assert.ok(editor, "the inline editor opens");
-  editor.value = "Tên là Minh Anh";
-  editor.dispatch("input");
-  bodies[`PATCH /memory/entries/${ID(1)}`] = { entry: entry(1, { text: "Tên là Minh Anh", rev: 2 }), revision: 7 };
-  find(root, (node) => node.className === "memory-editor")[0].dispatch("submit");
-  await flush(); await flush(); await flush();
-  assert.deepEqual(requests.find((item) => item.method === "PATCH"), { method: "PATCH", path: `/memory/entries/${ID(1)}`, body: { rev: 1, text: "Tên là Minh Anh" } });
+  find(root, (node) => node.tagName === "FORM")[0].dispatch("submit");
+  await settled();
+  assert.deepEqual(requests.find((item) => item.method === "POST")?.body, { text: "Mình ở Đà Nẵng", kind: "fact", body: "Từ 2020." });
+  // The new entry is the chosen one.
+  assert.equal(find(root, (node) => node.tagName === "H2")[0].textContent, "Mình ở Đà Nẵng");
+  byFocus(root, `edit-${ID(9)}`).click();
+  type(root, "memory-edit-body", "Từ 2021.");
+  bodies[`PATCH /memory/entries/${ID(9)}`] = { entry: entry(9), revision: 7 };
+  requests = [];
+  find(root, (node) => node.tagName === "FORM")[0].dispatch("submit");
+  await settled();
+  assert.deepEqual(requests.find((item) => item.method === "PATCH"), { method: "PATCH", path: `/memory/entries/${ID(9)}`, body: { body: "Từ 2021.", rev: 1 } });
+  assert.match(texts(root), /Đã sửa ghi nhớ\./);
+  // Saving without a change sends nothing and closes the editor.
+  byFocus(root, `edit-${ID(9)}`).click();
+  requests = [];
+  find(root, (node) => node.tagName === "FORM")[0].dispatch("submit");
+  await settled();
+  assert.equal(requests.length, 0);
+  assert.equal(find(root, (node) => node.tagName === "FORM").length, 0);
   closeMemoryPanel();
 });
 
-test("a stale edit closes the editor and shows the conflict text; a duplicate add keeps the draft", async () => {
+test("a stale edit closes the editor and shows the conflict; a refused add keeps what was typed", async () => {
   const root = await panel();
-  find(root, (node) => node.dataset.focus === `edit-${ID(1)}`)[0].click();
-  const editor = find(root, (node) => node.id === "memory-edit-text")[0];
-  editor.value = "Khác";
-  editor.dispatch("input");
+  byFocus(root, `edit-${ID(1)}`).click();
+  type(root, "memory-edit-text", "Khác");
   failures[`PATCH /memory/entries/${ID(1)}`] = "memory_entry_changed";
-  find(root, (node) => node.className === "memory-editor")[0].dispatch("submit");
-  await flush(); await flush(); await flush(); await flush();
-  assert.equal(find(root, (node) => node.id === "memory-edit-text").length, 0);
+  find(root, (node) => node.tagName === "FORM")[0].dispatch("submit");
+  await settled();
+  assert.equal(find(root, (node) => node.tagName === "FORM").length, 0);
   assert.ok(texts(root).includes(`${ERRORS.memory_entry_changed} (memory_entry_changed)`));
   failures["POST /memory/entries"] = "memory_entry_duplicate";
-  const area = find(root, (node) => node.id === "memory-add-text")[0];
-  area.value = "Ghi nhớ 1";
-  area.dispatch("input");
-  find(root, (node) => node.className === "memory-add")[0].dispatch("submit");
-  await flush(); await flush(); await flush();
-  assert.equal(find(root, (node) => node.id === "memory-add-text")[0].value, "Ghi nhớ 1");
+  byFocus(root, "add").click();
+  await settled();
+  type(root, "memory-edit-text", "Ghi nhớ 1");
+  find(root, (node) => node.tagName === "FORM")[0].dispatch("submit");
+  await settled();
+  assert.equal(find(root, (node) => node.id === "memory-edit-text")[0].value, "Ghi nhớ 1");
   assert.ok(texts(root).includes("(memory_entry_duplicate)"));
   closeMemoryPanel();
 });
 
-test("pending proposals offer Lưu and Bỏ qua with the taint line; the full store disables adding", async () => {
+test("leaving an editor with changes asks first; one without changes just closes", async () => {
+  const root = await panel();
+  byFocus(root, `edit-${ID(1)}`).click();
+  items(root)[1].click();
+  await settled();
+  assert.equal(find(root, (node) => node.tagName === "H2")[0].textContent, "Thích trà xanh");
+  byFocus(root, `edit-${ID(2)}`).click();
+  type(root, "memory-edit-body", "Dở dang");
+  items(root)[0].click();
+  await settled();
+  answerDialog("Hủy");
+  await settled();
+  assert.equal(find(root, (node) => node.id === "memory-edit-body")[0].value, "Dở dang");
+  items(root)[0].click();
+  await settled();
+  answerDialog("Bỏ thay đổi");
+  await settled();
+  assert.equal(find(root, (node) => node.tagName === "H2")[0].textContent, "Ghi nhớ 1");
+  closeMemoryPanel();
+});
+
+test("deleting asks first and the next note takes the place", async () => {
+  const root = await panel();
+  byFocus(root, `delete-${ID(1)}`).click();
+  await settled();
+  bodies[`DELETE /memory/entries/${ID(1)}`] = { deleted: true, revision: 5 };
+  bodies["GET /memory"] = memoryBody({ entries: memoryBody().entries.slice(1) });
+  answerDialog("Xóa");
+  await settled();
+  assert.ok(requests.some((item) => item.method === "DELETE" && item.path === `/memory/entries/${ID(1)}`));
+  assert.equal(find(root, (node) => node.tagName === "H2")[0].textContent, "Thích trà xanh");
+  closeMemoryPanel();
+});
+
+test("proposals stand first and offer Lưu and Bỏ qua with the taint line; a full store takes no more", async () => {
   const root = await panel({ proposals: [{ id: ID(40), created_at: NOW, expires_at: NOW, origin: "auto", reason: "external_content", ops: [{ op: "add", kind: "fact", text: "Thích Rust" }] }], usage: { entries: 200, bytes: 1000 } });
+  assert.equal(texts(items(root)[0]), "Chờ xác nhậnGhi nhớ: Thích Rust");
   const text = texts(root);
-  assert.ok(text.includes("Chờ bạn xác nhận"));
-  assert.ok(text.includes("Ghi nhớ: Thích Rust"));
-  assert.ok(text.includes(TAINT_LINE));
-  assert.ok(text.includes("200/200 ghi nhớ"));
-  assert.ok(text.includes("Bộ nhớ đã đủ 200 ghi nhớ"));
-  const add = find(root, (node) => node.tagName === "BUTTON" && node.textContent === "Thêm ghi nhớ")[0];
-  assert.equal(add.disabled, true);
+  for (const part of ["Aevra muốn ghi nhớ", TAINT_LINE, "200/200 ghi nhớ", "Bộ nhớ đã đủ"]) assert.ok(text.includes(part), part);
+  assert.equal(byFocus(root, "add").disabled, true);
   bodies[`POST /memory/proposals/${ID(40)}/accept`] = { change_id: ID(41), entries: [], revision: 9 };
-  find(root, (node) => node.tagName === "BUTTON" && node.textContent === "Lưu" && node.attrs["aria-label"]?.startsWith("Lưu đề xuất"))[0].click();
-  await flush(); await flush(); await flush();
+  byFocus(root, `accept-${ID(40)}`).click();
+  await settled();
   assert.ok(requests.some((item) => item.method === "POST" && item.path === `/memory/proposals/${ID(40)}/accept`));
   closeMemoryPanel();
 });
 
-test("a server without a memory store says so, and regenerate is disabled off the core stack", async () => {
+test("a note that is still being written says so and appears by itself", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const ticks = async () => { for (let index = 0; index < 20; index += 1) await new Promise((resolve) => setImmediate(resolve)); };
+  const root = await panel({ writing: true, entries: [entry(1)] });
+  assert.match(texts(root), /Aevra đang viết nội dung/);
+  bodies["GET /memory"] = memoryBody({ entries: [entry(1, { body: "Xong rồi." })] });
+  context.mock.timers.tick(2000);
+  await ticks();
+  assert.match(texts(root), /Xong rồi\./);
+  requests = [];
+  context.mock.timers.tick(60000);
+  await ticks();
+  assert.equal(requests.length, 0);
+  closeMemoryPanel();
+});
+
+test("an empty memory says how it fills, and a server without a store says so", async () => {
+  const empty = await panel({ entries: [], usage: { entries: 0, bytes: 0 }, settings: { use_memory: false, auto_save: true } });
+  assert.match(texts(empty), /Chưa có ghi nhớ nào/);
+  assert.match(texts(empty), /Chat đang không dùng bộ nhớ\./);
   const off = await panel({ enabled: false });
   assert.match(texts(off), /chưa bật bộ nhớ của Aevra/);
-  assert.equal(find(off, (node) => node.tagName === "INPUT").length, 0);
-  const plain = await panel({ auto_save_available: false, summary: { text: "", state: "idle", stale: false }, entries: [entry(1)] });
-  const regenerate = find(plain, (node) => node.dataset.focus === "summary-regenerate")[0];
-  assert.equal(regenerate.disabled, true);
-  assert.match(texts(plain), /Chưa có tóm tắt \(cần ít nhất 3 ghi nhớ\)/);
-  assert.match(texts(plain), /Model đang chạy không tạo được tóm tắt/);
+  assert.equal(find(off, (node) => node.tagName === "BUTTON").length, 0);
   closeMemoryPanel();
+});
+
+// --- Settings › Bộ nhớ ----------------------------------------------------------------------------
+
+async function memorySettings(over = {}) {
+  bodies = { "GET /memory": memoryBody(over), "GET /status": { memory: { enabled: true, chat: true, reason: "harness_store", entries: 1, use_memory: true, auto_save: true } } };
+  failures = {};
+  requests = [];
+  let changed = 0;
+  const host = memorySettingsView({ onChange: () => { changed += 1; } });
+  await host.ready;
+  return { host, changes: () => changed };
+}
+
+test("Settings has the memory switches, the summary and the reset", async () => {
+  const names = SETTINGS_SECTIONS.map(([name]) => name);
+  assert.equal(names[names.indexOf("instructions") + 1], "memory");
+  const { host, changes } = await memorySettings();
+  for (const part of ["bật, chat dùng được · 3 ghi nhớ", "Dùng bộ nhớ", "Tự lưu", "Minh, kỹ sư.\nThích trà xanh.", "Cập nhật lúc ", "Dịch vụ memory PostgreSQL (API/CLI): "]) assert.ok(texts(host).includes(part), part);
+  const boxes = find(host, (node) => node.tagName === "INPUT");
+  assert.equal(boxes.length, 2);
+  assert.ok(boxes.every((box) => box.attrs.type === "checkbox" && box.parent.tagName === "LABEL"));
+  bodies["PUT /memory/settings"] = { settings: { use_memory: false, auto_save: true }, revision: 5 };
+  boxes[0].checked = false;
+  boxes[0].dispatch("change");
+  await settled();
+  assert.deepEqual(requests.find((item) => item.method === "PUT"), { method: "PUT", path: "/memory/settings", body: { use_memory: false, auto_save: true } });
+  assert.equal(changes(), 1);
+  byFocus(host, "reset").click();
+  await settled();
+  answerDialog("Xóa toàn bộ");
+  await settled();
+  assert.deepEqual(requests.find((item) => item.path === "/memory/reset")?.body, { confirm: "reset" });
+});
+
+test("the memory settings off a main model, on an empty memory and without a store", async () => {
+  const { host } = await memorySettings({ auto_save_available: false, summary: { text: "", state: "idle", stale: false }, entries: [] });
+  assert.equal(byFocus(host, "summary-regenerate").disabled, true);
+  assert.equal(byFocus(host, "reset").disabled, true);
+  assert.match(texts(host), /Chưa có tóm tắt \(cần ít nhất 3 ghi nhớ\)/);
+  assert.match(texts(host), /Model đang chạy không tạo được tóm tắt/);
+  const { host: off } = await memorySettings({ enabled: false });
+  assert.match(texts(off), /chưa bật bộ nhớ của Aevra/);
+  assert.equal(find(off, (node) => node.tagName === "INPUT").length, 0);
 });
 
 // --- Settings › Hướng dẫn tùy chỉnh --------------------------------------------------------------
@@ -906,8 +1042,9 @@ test("a tainted turn shows Aevra muốn ghi nhớ with Lưu and Bỏ qua, never 
 // --- strict CSP -----------------------------------------------------------------------------------
 
 test("the memory modules keep strict CSP: no inline handlers, styles or HTML strings", () => {
-  for (const file of ["memory.js", "ui/memory_panel.js", "ui/instructions_view.js"]) {
-    const source = fs.readFileSync(new URL(`${AEVRA}/${file}`, import.meta.url), "utf8");
+  for (const file of ["memory.js", "ui/memory_panel.js", "ui/memory_settings.js", "ui/instructions_view.js"]) {
+    // The one exception is the note itself, which renderMarkdown escapes.
+    const source = fs.readFileSync(new URL(`${AEVRA}/${file}`, import.meta.url), "utf8").replace("html: renderMarkdown(entry.body)", "");
     assert.doesNotMatch(source, /innerHTML|html:|style=|onclick|\.style\b|eval\(|new Function|<script/, file);
   }
   const chat = fs.readFileSync(new URL(`${AEVRA}/ui/chat.js`, import.meta.url), "utf8");
