@@ -10666,4 +10666,13 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Sửa:** câu hỏi nhận biết tiếng tách thành ba ô: lời nhờ, tiếng muốn nhận, tiếng của lời nhờ. Với nhánh, lời dặn nhắc "bằng tiếng Anh" thêm một lần. Lời dặn cho các thứ tiếng khác không đổi.
 - **Đo trên unrestricted thật, so với PR #426:** nhận biết tiếng 24/26 (trước 18/26), tên của câu nhờ trả lời bằng tiếng Việt 5/6 (trước 0/6), tên trong nhánh 6/6 (trước 3/6). 60 hội thoại cũ không có tên nào kém đi.
 - **Test:** `tests/test_chat_title.py` và `tests/test_repository_hygiene.py` 48 đạt.
+- **Nạp:** PR #427 (`05c96484`), app chính chạy từ 07:40 với unrestricted. Thử trên web đúng 2/3: câu nhờ trả lời bằng tiếng Việt vẫn ra tên tiếng Việt, sửa ở mục dưới.
+- **Chưa làm:** chưa đo trên core.
+
+## 2027-01-02 — Lời nhờ trả lời bằng tiếng Việt không đổi thứ tiếng của tên (ADR-261 §4.3)
+
+- **Lỗi:** bước nhận biết tiếng đã đúng, nhưng bước đặt tên làm theo chữ "answer in Vietnamese". Bộ đo trước dùng câu trả lời soạn sẵn quá ngắn nên không lộ ra.
+- **Sửa:** khi người dùng viết tiếng Anh và nhờ trả lời bằng thứ tiếng khác, lời dặn nói rõ lời nhờ đó chỉ nói về câu trả lời. Các câu khác giữ nguyên lời dặn.
+- **Đo trên unrestricted thật, câu trả lời do model viết:** 24 câu mới thuộc kiểu hay sai đúng 24/24 (trước 7/24); bộ giữ riêng 12/12 ở cả hai bản.
+- **Test:** `tests/test_chat_title.py` và `tests/test_repository_hygiene.py` 53 đạt.
 - **Chưa làm:** chưa đo trên core, chưa nạp vào app chính.

@@ -127,6 +127,29 @@ async def test_an_english_conversation_is_named_in_english(language, english):
     assert "{" not in question.split("\n\n", 1)[0]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("wanted", "written", "told"),
+    [
+        ("Vietnamese", "English", True),
+        ("French", "English", True),
+        ("English", "English", False),
+        ("none", "English", False),
+        ("English", "Vietnamese", False),
+    ],
+)
+async def test_a_wish_for_another_answer_language_does_not_name_the_chat(
+    wanted, written, told
+):
+    answer = json.dumps({"asks": "what is", "result": wanted, "language": written})
+    model = Model("Black holes", language=answer)
+    await model.titles.name(
+        "owner", "c1", [("user", "what is a black hole? answer in Vietnamese", [])]
+    )
+    ((question, _),) = model.asked
+    assert ("is about the answer alone" in question) is told
+
+
 def test_the_wanted_language_is_settled_before_the_written_one():
     assert list(LANGUAGE_SCHEMA["properties"]) == ["asks", "result", "language"]
     pattern = LANGUAGE_SCHEMA["properties"]["asks"]["pattern"]
